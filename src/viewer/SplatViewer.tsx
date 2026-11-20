@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 
 import type { Room, SplatQuaternion } from '../rooms/types'
+import { readSpawnPose, setRoomSpawn } from './spawn'
 
 type LoadPhase =
   | { status: 'loading'; loaded: number; total: number | null }
@@ -10,6 +12,16 @@ type LoadPhase =
   | { status: 'error'; message: string }
 
 const BACKGROUND = 0x111111
+const SPAWN_NODE = 'spawn'
+const COLLISION_COLOR = 0x3dff9a
+// Splats are transparent and draw after opaque meshes. The debug wireframe
+// joins that pass so the lines stay visible over the room.
+const COLLISION_RENDER_ORDER = 1
+
+type CollisionMesh = {
+  mesh: THREE.Mesh
+  material: THREE.Material | THREE.Material[]
+}
 
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -18,6 +30,9 @@ export function SplatViewer({ room }: { room: Room }) {
     loaded: 0,
     total: null,
   })
+  const [collisionError, setCollisionError] = useState<string | null>(null)
+  const [spawnWarning, setSpawnWarning] = useState<string | null>(null)
+  const [collisionDebug, setCollisionDebug] = useState(false)
   const quaternion = room.splatQuaternion
   const qx = quaternion?.[0]
   const qy = quaternion?.[1]
@@ -35,6 +50,7 @@ export function SplatViewer({ room }: { room: Room }) {
       qw === undefined
         ? undefined
         : [qx, qy, qz, qw]
+    const collisionUrl = room.collision
 
     let stopped = false
     let frameId = 0
@@ -42,14 +58,38 @@ export function SplatViewer({ room }: { room: Room }) {
     let renderer: THREE.WebGLRenderer | undefined
     let spark: SparkRenderer | undefined
     let splat: SplatMesh | undefined
+    let collisionRoot: THREE.Object3D | undefined
+    let collisionMeshes: CollisionMesh[] = []
+    let debugMaterial: THREE.MeshBasicMaterial | undefined
+    let debugOn = false
+
+    setCollisionError(null)
+    setSpawnWarning(null)
+    setCollisionDebug(false)
+    setRoomSpawn(null)
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyC' || event.repeat) return
+      if (isTypingTarget(event.target)) return
+      if (!collisionRoot || !debugMaterial) return
+      debugOn = !debugOn
+      applyCollisionDebug(collisionMeshes, debugMaterial, debugOn)
+      setCollisionDebug(debugOn)
+    }
 
     const stop = () => {
       stopped = true
       cancelAnimationFrame(frameId)
       observer?.disconnect()
+      window.removeEventListener('keydown', onKeyDown)
+      disposeCollision(collisionRoot, collisionMeshes, debugMaterial)
+      collisionRoot = undefined
+      collisionMeshes = []
+      debugMaterial = undefined
       splat?.dispose()
       spark?.dispose()
       renderer?.dispose()
+      setRoomSpawn(null)
     }
 
     try {
@@ -85,6 +125,16 @@ export function SplatViewer({ room }: { room: Room }) {
       }
       scene.add(splat)
 
+      debugMaterial = new THREE.MeshBasicMaterial({
+        color: COLLISION_COLOR,
+        wireframe: true,
+        side: THREE.DoubleSide,
+        depthTest: true,
+        depthWrite: false,
+        transparent: true,
+        opacity: 1,
+      })
+
       const resize = () => {
         const parent = canvas.parentElement
         const gl = renderer
@@ -102,6 +152,8 @@ export function SplatViewer({ room }: { room: Room }) {
       if (canvas.parentElement) observer.observe(canvas.parentElement)
       resize()
 
+      window.addEventListener('keydown', onKeyDown)
+
       const loop = () => {
         if (stopped) return
         frameId = requestAnimationFrame(loop)
@@ -118,14 +170,59 @@ export function SplatViewer({ room }: { room: Room }) {
         })
         .catch((error: unknown) => {
           if (stopped) return
-          setPhase({ status: 'error', message: errorText(error) })
+          setPhase({
+            status: 'error',
+            message: errorText(error, 'Failed to load splat'),
+          })
         })
+
+      const loader = new GLTFLoader()
+      void loader.loadAsync(collisionUrl).then(
+        (gltf) => {
+          if (stopped) {
+            disposeCollision(
+              gltf.scene,
+              collectCollisionMeshes(gltf.scene),
+              undefined,
+            )
+            return
+          }
+          // Shared meters, Y-up, and origin. Do not rotate or scale the GLB.
+          // splatQuaternion stays on the splat object only.
+          collisionMeshes = collectCollisionMeshes(gltf.scene)
+          collisionRoot = gltf.scene
+          scene.add(gltf.scene)
+          gltf.scene.updateWorldMatrix(true, true)
+          const spawn = gltf.scene.getObjectByName(SPAWN_NODE)
+          if (!spawn) {
+            setRoomSpawn(null)
+            const warning = `Missing node "${SPAWN_NODE}" in ${collisionUrl}`
+            console.warn(warning)
+            setSpawnWarning(warning)
+            return
+          }
+          const pose = readSpawnPose(spawn)
+          setRoomSpawn(pose)
+          const position = pose.position
+          const direction = pose.direction
+          console.log(
+            `spawn position ${position.x} ${position.y} ${position.z} direction ${direction.x} ${direction.y} ${direction.z}`,
+          )
+        },
+        (error: unknown) => {
+          if (stopped) return
+          setCollisionError(collisionLoadError(error, collisionUrl))
+        },
+      )
     } catch (error) {
-      setPhase({ status: 'error', message: errorText(error) })
+      setPhase({
+        status: 'error',
+        message: errorText(error, 'Failed to load splat'),
+      })
     }
 
     return stop
-  }, [room.splat, qx, qy, qz, qw])
+  }, [room.splat, room.collision, qx, qy, qz, qw])
 
   return (
     <>
@@ -151,8 +248,88 @@ export function SplatViewer({ room }: { room: Room }) {
           {phase.message} {room.splat}
         </p>
       ) : null}
+      {collisionError ? (
+        <p
+          role="alert"
+          data-testid="collision-error"
+          className="pointer-events-none absolute inset-x-0 bottom-16 z-10 bg-black/75 px-8 py-2 text-center text-lg text-white"
+        >
+          {collisionError}
+        </p>
+      ) : null}
+      {spawnWarning ? (
+        <p
+          role="status"
+          data-testid="spawn-warning"
+          className="pointer-events-none absolute inset-x-0 bottom-16 z-10 bg-black/75 px-8 py-2 text-center text-sm text-amber-200"
+        >
+          {spawnWarning}
+        </p>
+      ) : null}
+      {collisionDebug ? (
+        <p
+          data-testid="collision-label"
+          className="pointer-events-none absolute bottom-4 left-4 z-10 text-sm text-[#3dff9a]"
+        >
+          collision
+        </p>
+      ) : null}
     </>
   )
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+  )
+}
+
+function collectCollisionMeshes(root: THREE.Object3D): CollisionMesh[] {
+  const meshes: CollisionMesh[] = []
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return
+    object.visible = false
+    object.renderOrder = COLLISION_RENDER_ORDER
+    meshes.push({ mesh: object, material: object.material })
+  })
+  return meshes
+}
+
+function applyCollisionDebug(
+  meshes: CollisionMesh[],
+  material: THREE.Material,
+  on: boolean,
+) {
+  for (const entry of meshes) {
+    entry.mesh.material = on ? material : entry.material
+    entry.mesh.visible = on
+  }
+}
+
+function disposeCollision(
+  root: THREE.Object3D | undefined,
+  meshes: CollisionMesh[],
+  debugMaterial: THREE.Material | undefined,
+) {
+  root?.removeFromParent()
+  const geometries = new Set<THREE.BufferGeometry>()
+  const materials = new Set<THREE.Material>()
+  for (const entry of meshes) {
+    geometries.add(entry.mesh.geometry)
+    const owned = Array.isArray(entry.material)
+      ? entry.material
+      : [entry.material]
+    for (const material of owned) materials.add(material)
+  }
+  for (const geometry of geometries) geometry.dispose()
+  for (const material of materials) material.dispose()
+  debugMaterial?.dispose()
+}
+
+function collisionLoadError(error: unknown, url: string): string {
+  const detail = errorText(error, 'Could not load the collision mesh')
+  if (detail.includes(url)) return detail
+  return `Failed to load ${url}. ${detail}`
 }
 
 function loadingText(loaded: number, total: number | null): string {
@@ -164,18 +341,19 @@ function loadingText(loaded: number, total: number | null): string {
   return 'Loading…'
 }
 
-function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === 'string') return error
+function errorText(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message
+  if (typeof error === 'string' && error) return error
   if (
     typeof error === 'object' &&
     error !== null &&
     'message' in error &&
-    typeof error.message === 'string'
+    typeof error.message === 'string' &&
+    error.message
   ) {
     return error.message
   }
-  return 'Failed to load splat'
+  return fallback
 }
 
 /**
