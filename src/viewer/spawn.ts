@@ -46,3 +46,14 @@ export function readSpawnPose(spawn: THREE.Object3D): RoomSpawn {
   const direction = spawnLookDirection(spawn)
   return { position, direction }
 }
+
+/**
+ * Rig yaw that points local −Z along a planar direction.
+ * (x, z) = (0, −1) → 0. Movement does not read this angle back.
+ */
+export function yawFromPlanarForward(direction: {
+  x: number
+  z: number
+}): number {
+  return Math.atan2(-direction.x, -direction.z)
+}
