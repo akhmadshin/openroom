@@ -1,0 +1,12 @@
+{
+  "rooms": [
+    {
+      "id": "kitchen",
+      "title": "Kitchen",
+      "splat": "/rooms/kitchen/splat.spz",
+      "collision": "/rooms/kitchen/collision.glb",
+      "eyeHeight": 1.6,
+      "walkSpeed": 1.4
+    }
+  ]
+}

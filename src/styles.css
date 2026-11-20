@@ -1,5 +1,4 @@
-
-@import "tailwindcss";
+@import 'tailwindcss';
 
 * {
   box-sizing: border-box;
@@ -11,7 +10,14 @@ body,
   min-height: 100%;
 }
 
+/* Viewer routes lock the document to the viewport. Home keeps min-height so it can scroll. */
+html.viewer-route,
+html.viewer-route body,
+html.viewer-route #app {
+  height: 100%;
+  overflow: hidden;
+}
+
 body {
   margin: 0;
 }
-
