@@ -120,7 +120,11 @@ export function SplatViewer({ room }: { room: Room }) {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setClearColor(BACKGROUND, 1)
 
-      spark = new SparkRenderer({ renderer })
+      spark = new SparkRenderer({
+        renderer,
+        sortRadial: false,
+        focalAdjustment: 2,
+      })
       scene.add(spark)
 
       splat = new SplatMesh({
