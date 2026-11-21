@@ -39,6 +39,8 @@ const MAX_FOV = 120
 const ACCEL_DAMPING = 0.992
 const DECEL_DAMPING = 0.993
 const VELOCITY_STOP = 1e-4
+/** Remaining look error, in degrees, that no longer needs another frame. */
+const SETTLE_ANGLE = 1e-3
 const ORBIT_SPEED = 18
 const MOUSE_SENSITIVITY = 0.5
 const TOUCH_SENSITIVITY = 1.5
@@ -204,6 +206,15 @@ export class FlyCamera {
     this.moveMultiplier = multiplier
   }
 
+  /** False once look and velocity have finished damping and no key is held. */
+  needsFrame(): boolean {
+    if (this.moveX !== 0 || this.moveY !== 0 || this.moveZ !== 0) return true
+    if (this.velocity.lengthSq() > 0) return true
+    if (angleDistance(this.pitch, this.targetPitch) > SETTLE_ANGLE) return true
+    if (angleDistance(this.yaw, this.targetYaw) > SETTLE_ANGLE) return true
+    return false
+  }
+
   update(dt: number, camera: THREE.PerspectiveCamera) {
     const step = Number.isFinite(dt) && dt > 0 ? dt : 0
     this.dampAngles(step)
@@ -227,15 +238,23 @@ export class FlyCamera {
 
   apply(camera: THREE.PerspectiveCamera, width: number, height: number) {
     const aspect = width > 0 && height > 0 ? width / height : 1
-    camera.aspect = aspect
-    camera.fov = verticalFov(this.longerSideFov, width, height)
-    this.verticalDegrees = camera.fov
+    const fov = verticalFov(this.longerSideFov, width, height)
     const radius = Math.max(this.sceneRadius, 1e-3)
     const reach = this.position.distanceTo(this.sceneCenter) + radius
-    camera.near = Math.min(0.05, Math.max(0.01, radius * 0.001))
-    camera.far = Math.max(500, radius * 20, reach * 20)
+    const near = Math.min(0.05, Math.max(0.01, radius * 0.001))
+    const far = Math.max(500, radius * 20, reach * 20)
+    const projectionChanged =
+      camera.aspect !== aspect ||
+      camera.fov !== fov ||
+      camera.near !== near ||
+      camera.far !== far
+    camera.aspect = aspect
+    camera.fov = fov
+    this.verticalDegrees = fov
+    camera.near = near
+    camera.far = far
     this.writeOrientation(camera)
-    camera.updateProjectionMatrix()
+    if (projectionChanged) camera.updateProjectionMatrix()
   }
 
   private addLook(dx: number, dy: number, sensitivity: number) {
@@ -364,4 +383,9 @@ function clamp(value: number, min: number, max: number) {
   if (value < min) return min
   if (value > max) return max
   return value
+}
+
+function angleDistance(a: number, b: number) {
+  const raw = Math.abs(b - a) % 360
+  return raw > 180 ? 360 - raw : raw
 }

@@ -22,6 +22,7 @@ export function attachFlyControls(
   camera: THREE.PerspectiveCamera,
   fly: FlyCamera,
   onReset?: () => void,
+  onActivity?: () => void,
 ) {
   let leftDown = false
   let pointerId = -1
@@ -29,6 +30,8 @@ export function attachFlyControls(
   let lastY = 0
   const held = new Set<string>()
   const touches: { id: number; x: number; y: number }[] = []
+  const axis = { x: 0, y: 0, z: 0 }
+  const wake = () => onActivity?.()
 
   const releaseMouse = (id: number) => {
     leftDown = false
@@ -76,6 +79,7 @@ export function attachFlyControls(
         return
       }
       fly.lookPixels(dx, dy)
+      wake()
       return
     }
     const touch = touches.find((entry) => entry.id === event.pointerId)
@@ -84,7 +88,10 @@ export function attachFlyControls(
     const dy = event.offsetY - touch.y
     touch.x = event.offsetX
     touch.y = event.offsetY
-    if (touches.length === 1) fly.lookTouch(dx, dy)
+    if (touches.length === 1) {
+      fly.lookTouch(dx, dy)
+      wake()
+    }
   }
 
   const wheel = (event: WheelEvent) => {
@@ -94,11 +101,13 @@ export function attachFlyControls(
   const keyDown = (event: KeyboardEvent) => {
     if (event.key === 'Meta') {
       held.clear()
+      wake()
       return
     }
     if (isTypingTarget(event.target)) return
     if (isModifier(event.code)) {
       held.add(event.code)
+      wake()
       return
     }
     if (event.repeat) return
@@ -111,21 +120,26 @@ export function attachFlyControls(
     ) {
       fly.reset()
       onReset?.()
+      wake()
       event.preventDefault()
       return
     }
     if (!FLY_KEYS.has(event.code)) return
     held.add(event.code)
+    wake()
     event.preventDefault()
   }
 
   const keyUp = (event: KeyboardEvent) => {
-    held.delete(event.code)
+    if (!held.delete(event.code)) return
+    wake()
   }
 
   const clearHeld = () => {
+    const active = held.size > 0 || leftDown
     held.clear()
     leftDown = false
+    if (active) wake()
   }
 
   const onVisibility = () => {
@@ -149,11 +163,14 @@ export function attachFlyControls(
 
   return {
     update(dt: number) {
-      const axis = axisFromKeys(held)
+      fillAxis(held, axis)
       fly.setMove(axis.x, axis.y, axis.z, moveMultiplier(held))
       fly.update(dt, camera)
     },
     dispose() {
+      if (pointerId !== -1 && canvas.hasPointerCapture(pointerId)) {
+        canvas.releasePointerCapture(pointerId)
+      }
       canvas.removeEventListener('pointerdown', pointerDown)
       canvas.removeEventListener('pointerup', pointerUp)
       canvas.removeEventListener('pointercancel', pointerUp)
@@ -168,18 +185,19 @@ export function attachFlyControls(
   }
 }
 
-function axisFromKeys(held: Set<string>) {
-  return {
-    x:
-      (held.has('KeyD') ? 1 : 0) -
-      (held.has('KeyA') ? 1 : 0) +
-      ((held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0)),
-    y: 0,
-    z:
-      (held.has('KeyW') ? 1 : 0) -
-      (held.has('KeyS') ? 1 : 0) +
-      ((held.has('ArrowUp') ? 1 : 0) - (held.has('ArrowDown') ? 1 : 0)),
-  }
+function fillAxis(
+  held: Set<string>,
+  axis: { x: number; y: number; z: number },
+) {
+  axis.x =
+    (held.has('KeyD') ? 1 : 0) -
+    (held.has('KeyA') ? 1 : 0) +
+    ((held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0))
+  axis.y = 0
+  axis.z =
+    (held.has('KeyW') ? 1 : 0) -
+    (held.has('KeyS') ? 1 : 0) +
+    ((held.has('ArrowUp') ? 1 : 0) - (held.has('ArrowDown') ? 1 : 0))
 }
 
 function moveMultiplier(held: Set<string>) {

@@ -10,6 +10,23 @@ export type SplatFrame = {
 }
 
 /**
+ * True when the splat pass can composite into RGBA16F. The canvas then only
+ * receives a nearest blit, so the viewer context does not need multisampling.
+ */
+export function supportsSplatComposite(): boolean {
+  if (typeof document === 'undefined') return false
+  if (THREE.ColorManagement.workingColorSpace !== THREE.LinearSRGBColorSpace) {
+    return false
+  }
+  const probe = document.createElement('canvas')
+  const gl = probe.getContext('webgl2')
+  if (!gl) return false
+  const supported = gl.getExtension('EXT_color_buffer_half_float') !== null
+  gl.getExtension('WEBGL_lose_context')?.loseContext()
+  return supported
+}
+
+/**
  * SuperSplat's settled splat pass composites into an RGBA16F target, then
  * copies that color to the canvas. The values are display RGB: the editor's
  * linear tonemap gamma-encodes before the blend. Returns null when half-float

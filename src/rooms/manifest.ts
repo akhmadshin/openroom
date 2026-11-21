@@ -8,7 +8,7 @@ const SLUG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
 export async function loadRooms(): Promise<Room[]> {
   let response: Response
   try {
-    response = await fetch(ROOM_MANIFEST_URL, { cache: 'no-store' })
+    response = await fetch(ROOM_MANIFEST_URL)
   } catch (cause) {
     throw new Error(`Failed to fetch ${ROOM_MANIFEST_URL}`, { cause })
   }

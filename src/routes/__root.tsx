@@ -1,10 +1,11 @@
-import { useLayoutEffect } from 'react'
+import { lazy, Suspense, useLayoutEffect } from 'react'
 import { Outlet, createRootRoute, useRouterState } from '@tanstack/react-router'
 
-import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools'
-import { TanStackDevtools } from '@tanstack/react-devtools'
-
 import '../styles.css'
+
+const RouterDevtools = import.meta.env.DEV
+  ? lazy(() => import('../devtools'))
+  : null
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -25,17 +26,11 @@ function RootComponent() {
   return (
     <>
       <Outlet />
-      <TanStackDevtools
-        config={{
-          position: 'bottom-right',
-        }}
-        plugins={[
-          {
-            name: 'TanStack Router',
-            render: <TanStackRouterDevtoolsPanel />,
-          },
-        ]}
-      />
+      {RouterDevtools ? (
+        <Suspense fallback={null}>
+          <RouterDevtools />
+        </Suspense>
+      ) : null}
     </>
   )
 }

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
+import { fromHalf, SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 
 import type { Room, SplatPosition, SplatQuaternion } from '../rooms/types'
 import { FlyCamera } from './flyCamera'
 import { attachFlyControls } from './flyControls'
-import { createSplatFrame } from './splatFrame'
+import { createSplatFrame, supportsSplatComposite } from './splatFrame'
 import type { SplatFrame } from './splatFrame'
 import {
   floorMinorEigenvalue,
@@ -32,6 +32,13 @@ type LoadPhase =
 
 const BACKGROUND = 0x000000
 const MAX_FRAME_DT = 0.1
+/** Spark's default is 0, which readback-sorts on every view change. */
+const MIN_SORT_INTERVAL_MS = 32
+/**
+ * Clip radius when a catalog spawn exists. Far is still at least 500 m.
+ * Scanning every gaussian only to size that sphere is skipped.
+ */
+const SPAWN_CLIP_RADIUS = 25
 /** Top of Spark's useful range. The runtime default is sqrt(8). */
 const MAX_STD_DEV = Math.sqrt(9)
 /** Spark's own cap. A smaller framebuffer must not go below it. */
@@ -40,7 +47,9 @@ const PIXEL_RADIUS_FLOOR = 512
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const flyRef = useRef<FlyCamera | null>(null)
+  const wakeRef = useRef<(() => void) | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const closeSettings = useCallback(() => setSettingsOpen(false), [])
   const [settings, setSettings] = useState(() => loadViewerSettings(room))
   const settingsRef = useRef(settings)
   settingsRef.current = settings
@@ -59,7 +68,6 @@ export function SplatViewer({ room }: { room: Room }) {
   const py = catalogPosition?.[1]
   const pz = catalogPosition?.[2]
   const spawn = room.spawn
-  const eyeHeight = room.eyeHeight
   const spawnX = spawn?.position[0]
   const spawnY = spawn?.position[1]
   const spawnZ = spawn?.position[2]
@@ -86,12 +94,18 @@ export function SplatViewer({ room }: { room: Room }) {
 
     let stopped = false
     let frameId = 0
+    let progressFrame = 0
+    let progressQueued = false
+    let progressLoaded = 0
+    let progressTotal: number | null = null
+    let loadSettled = false
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
     let frame: SplatFrame | null = null
     let spark: SparkRenderer | undefined
     let splat: SplatMesh | undefined
     let controls: { dispose: () => void } | undefined
+    let controlsBinding: ReturnType<typeof attachFlyControls> | undefined
     let lastNow = performance.now()
     const headerAbort = new AbortController()
 
@@ -120,19 +134,65 @@ export function SplatViewer({ room }: { room: Room }) {
 
     const stop = () => {
       stopped = true
+      loadSettled = true
       headerAbort.abort()
       if (flyRef.current === fly) flyRef.current = null
+      wakeRef.current = null
       cancelAnimationFrame(frameId)
+      frameId = 0
+      cancelAnimationFrame(progressFrame)
       observer?.disconnect()
       controls?.dispose()
-      splat?.dispose()
-      spark?.dispose()
-      frame?.dispose()
-      renderer?.dispose()
+      try {
+        splat?.dispose()
+        spark?.dispose()
+        frame?.dispose()
+      } finally {
+        renderer?.dispose()
+        renderer?.forceContextLoss()
+        renderer = undefined
+      }
     }
 
+    const draw = () => {
+      const width = canvas.clientWidth
+      const height = canvas.clientHeight
+      fly.apply(camera, width, height)
+      if (!renderer) return
+      if (frame) frame.present(renderer, scene, camera)
+      else renderer.render(scene, camera)
+    }
+
+    const loop = (now: number) => {
+      if (stopped || !controlsBinding) {
+        frameId = 0
+        return
+      }
+      let frameDt = (now - lastNow) / 1000
+      lastNow = now
+      if (!Number.isFinite(frameDt) || frameDt < 0) frameDt = 0
+      if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
+      controlsBinding.update(frameDt)
+      draw()
+      // stop() zeroes frameId if the view unmounted during this tick.
+      if (frameId === 0) return
+      if (fly.needsFrame()) frameId = requestAnimationFrame(loop)
+      else frameId = 0
+    }
+
+    const wake = () => {
+      if (stopped || frameId !== 0) return
+      lastNow = performance.now()
+      frameId = requestAnimationFrame(loop)
+    }
+    wakeRef.current = wake
+
     try {
-      renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+      const composite = supportsSplatComposite()
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: !composite,
+      })
       // Spark writes spherical-harmonic color to an sRGB canvas and skips the extra
       // linear encode when the output is already sRGB, so Three.js tone mapping does not regrade the splats.
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -151,6 +211,7 @@ export function SplatViewer({ room }: { room: Room }) {
         // Classic 3DGS filter until the header says Mip-Splatting. Spark's default
         // blurAmount of 0.3 also scales opacity down, which a flags-0 file was not trained with.
         sortRadial: true,
+        minSortIntervalMs: MIN_SORT_INTERVAL_MS,
         maxStdDev: MAX_STD_DEV,
         minPixelRadius: sparkMinPixelRadius(MAX_STD_DEV),
         ...splatKernel(0),
@@ -185,10 +246,21 @@ export function SplatViewer({ room }: { room: Room }) {
         url: room.splat,
         raycastable: false,
         onProgress(event) {
-          if (stopped) return
-          const total =
+          if (stopped || loadSettled) return
+          progressLoaded = event.loaded
+          progressTotal =
             event.lengthComputable && event.total > 0 ? event.total : null
-          setPhase({ status: 'loading', loaded: event.loaded, total })
+          if (progressQueued) return
+          progressQueued = true
+          progressFrame = requestAnimationFrame(() => {
+            progressQueued = false
+            if (stopped || loadSettled) return
+            setPhase({
+              status: 'loading',
+              loaded: progressLoaded,
+              total: progressTotal,
+            })
+          })
         },
       })
       if (splatQuaternion) {
@@ -211,7 +283,17 @@ export function SplatViewer({ room }: { room: Room }) {
         const width = parent.clientWidth
         const height = parent.clientHeight
         if (width === 0 || height === 0) return
-        gl.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+        const pixelRatio = Math.min(window.devicePixelRatio, 2)
+        const bufferWidth = Math.floor(width * pixelRatio)
+        const bufferHeight = Math.floor(height * pixelRatio)
+        if (
+          gl.getPixelRatio() === pixelRatio &&
+          gl.domElement.width === bufferWidth &&
+          gl.domElement.height === bufferHeight
+        ) {
+          return
+        }
+        gl.setPixelRatio(pixelRatio)
         // The bitmap is the canvas's intrinsic size. Without a CSS size it
         // draws at that many CSS pixels and spills past the 1440 column.
         gl.setSize(width, height, true)
@@ -222,51 +304,50 @@ export function SplatViewer({ room }: { room: Room }) {
             Math.hypot(gl.domElement.width, gl.domElement.height),
           )
         }
+        wake()
       }
 
       observer = new ResizeObserver(resize)
       if (canvas.parentElement) observer.observe(canvas.parentElement)
       resize()
 
-      const controlsBinding = attachFlyControls(canvas, camera, fly, () => {
-        const next = { ...settingsRef.current, height: fly.position.y }
-        settingsRef.current = next
-        setSettings(next)
-        writeViewerSettings(room.id, next)
-      })
+      controlsBinding = attachFlyControls(
+        canvas,
+        camera,
+        fly,
+        () => {
+          const next = { ...settingsRef.current, height: fly.position.y }
+          settingsRef.current = next
+          setSettings(next)
+          writeViewerSettings(room.id, next)
+        },
+        wake,
+      )
       controls = controlsBinding
 
-      const draw = () => {
-        const width = canvas.clientWidth
-        const height = canvas.clientHeight
-        fly.apply(camera, width, height)
-        if (!renderer) return
-        if (frame) frame.present(renderer, scene, camera)
-        else renderer.render(scene, camera)
-      }
       draw()
-
-      const loop = (now: number) => {
-        if (stopped) return
-        frameId = requestAnimationFrame(loop)
-        let frameDt = (now - lastNow) / 1000
-        lastNow = now
-        if (!Number.isFinite(frameDt) || frameDt < 0) frameDt = 0
-        if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
-        controlsBinding.update(frameDt)
-        draw()
-      }
-      frameId = requestAnimationFrame(loop)
+      wake()
 
       const mesh = splat
+      const packed = mesh.packedSplats
       void mesh.initialized
         .then(() => {
-          if (stopped) return
+          if (stopped) {
+            // Spark's loader can fill the packed buffer after dispose.
+            packed?.dispose()
+            mesh.dispose()
+            return
+          }
+          loadSettled = true
+          cancelAnimationFrame(progressFrame)
           placeRoom(scene, mesh, fly, keepEntry)
           setPhase({ status: 'ready' })
+          wake()
         })
         .catch((error: unknown) => {
           if (stopped) return
+          loadSettled = true
+          cancelAnimationFrame(progressFrame)
           setPhase({
             status: 'error',
             message: errorText(error, 'Failed to load splat'),
@@ -290,7 +371,6 @@ export function SplatViewer({ room }: { room: Room }) {
     px,
     py,
     pz,
-    eyeHeight,
     spawnX,
     spawnY,
     spawnZ,
@@ -319,6 +399,7 @@ export function SplatViewer({ room }: { room: Room }) {
     ) {
       fly.setEntry(next.startX, next.startY, next.startZ, next.pitch, next.yaw)
     }
+    wakeRef.current?.()
   }
 
   const useCurrentView = () => {
@@ -356,6 +437,7 @@ export function SplatViewer({ room }: { room: Room }) {
     setSettings(catalog)
     const fly = flyRef.current
     if (fly) applyViewerSettings(fly, catalog)
+    wakeRef.current?.()
   }
 
   return (
@@ -405,7 +487,7 @@ export function SplatViewer({ room }: { room: Room }) {
         onUseView={useCurrentView}
         onGoToStart={goToStart}
         onReset={resetRoom}
-        onClose={() => setSettingsOpen(false)}
+        onClose={closeSettings}
       />
     </>
   )
@@ -417,23 +499,71 @@ function placeRoom(
   fly: FlyCamera,
   enteredAtSpawn: boolean,
 ) {
+  if (enteredAtSpawn) {
+    fly.setBounds(fly.position, SPAWN_CLIP_RADIUS)
+    return
+  }
   const center = new THREE.Vector3()
   let radius = 1
   try {
     scene.updateMatrixWorld(true)
-    const box = splat.getBoundingBox(true).clone()
-    box.applyMatrix4(splat.matrixWorld)
-    if (!box.isEmpty()) {
-      box.getCenter(center)
-      const next = box.getSize(new THREE.Vector3()).length() * 0.5
-      if (Number.isFinite(next) && next > 0) radius = next
+    const box = centerBounds(splat)
+    if (box && !box.isEmpty()) {
+      box.applyMatrix4(splat.matrixWorld)
+      if (!box.isEmpty()) {
+        box.getCenter(center)
+        const size = new THREE.Vector3()
+        const next = box.getSize(size).length() * 0.5
+        if (Number.isFinite(next) && next > 0) radius = next
+      }
     }
   } catch {
     radius = 1
   }
   fly.setBounds(center, radius)
-  if (enteredAtSpawn) return
   fly.frame(center, radius)
+}
+
+/** Centers only. Spark's full unpack also decodes scale and rotation. */
+function centerBounds(splat: SplatMesh): THREE.Box3 | null {
+  const packed = splat.packedSplats
+  const words = packed?.packedArray
+  const count = packed?.numSplats ?? 0
+  if (words && count > 0) return boundsFromPackedCenters(words, count)
+  const box = splat.getBoundingBox(true)
+  return box.isEmpty() ? null : box
+}
+
+function boundsFromPackedCenters(
+  words: Uint32Array,
+  count: number,
+): THREE.Box3 | null {
+  const limit = Math.min(count, Math.floor(words.length / 4))
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (let index = 0; index < limit; index += 1) {
+    const word = index * 4
+    const word1 = words[word + 1] ?? 0
+    const word2 = words[word + 2] ?? 0
+    const x = fromHalf(word1 & 65535)
+    const y = fromHalf((word1 >>> 16) & 65535)
+    const z = fromHalf(word2 & 65535)
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (z < minZ) minZ = z
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+    if (z > maxZ) maxZ = z
+  }
+  if (!Number.isFinite(minX)) return null
+  return new THREE.Box3(
+    new THREE.Vector3(minX, minY, minZ),
+    new THREE.Vector3(maxX, maxY, maxZ),
+  )
 }
 
 function loadingText(loaded: number, total: number | null): string {
