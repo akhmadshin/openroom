@@ -15,6 +15,9 @@ import {
 } from './splatKernel'
 import type { ViewerSettings } from './settingsStore'
 import { ViewerSettingsPanel } from './ViewerSettings'
+import type { CollisionView } from './collisionView'
+import { loadCollisionView } from './collisionView'
+import { applyRoomFrame } from './roomFrame'
 import {
   applyViewerSettings,
   clearViewerSettings,
@@ -58,6 +61,8 @@ export function SplatViewer({ room }: { room: Room }) {
     loaded: 0,
     total: null,
   })
+  const [collisionReady, setCollisionReady] = useState(false)
+  const [collisionNote, setCollisionNote] = useState<string | null>(null)
   const quaternion = room.splatQuaternion
   const catalogPosition = room.splatPosition
   const qx = quaternion?.[0]
@@ -75,6 +80,7 @@ export function SplatViewer({ room }: { room: Room }) {
   const spawnQy = spawn?.quaternion[1]
   const spawnQz = spawn?.quaternion[2]
   const spawnQw = spawn?.quaternion[3]
+  const collisionUrl = room.collision
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -106,6 +112,7 @@ export function SplatViewer({ room }: { room: Room }) {
     let splat: SplatMesh | undefined
     let controls: { dispose: () => void } | undefined
     let controlsBinding: ReturnType<typeof attachFlyControls> | undefined
+    let collision: CollisionView | undefined
     let lastNow = performance.now()
     const headerAbort = new AbortController()
 
@@ -143,6 +150,8 @@ export function SplatViewer({ room }: { room: Room }) {
       cancelAnimationFrame(progressFrame)
       observer?.disconnect()
       controls?.dispose()
+      collision?.dispose()
+      collision = undefined
       try {
         splat?.dispose()
         spark?.dispose()
@@ -263,18 +272,27 @@ export function SplatViewer({ room }: { room: Room }) {
           })
         },
       })
-      if (splatQuaternion) {
-        splat.quaternion.set(
-          splatQuaternion[0],
-          splatQuaternion[1],
-          splatQuaternion[2],
-          splatQuaternion[3],
-        )
-      }
-      if (splatPosition) {
-        splat.position.set(splatPosition[0], splatPosition[1], splatPosition[2])
-      }
+      applyRoomFrame(splat, splatQuaternion, splatPosition)
       scene.add(splat)
+
+      if (collisionUrl) {
+        void loadCollisionView(collisionUrl)
+          .then((view) => {
+            if (stopped) {
+              view.dispose()
+              return
+            }
+            collision = view
+            applyRoomFrame(view.root, splatQuaternion, splatPosition)
+            scene.add(view.root)
+            setCollisionReady(true)
+            wake()
+          })
+          .catch((error: unknown) => {
+            if (stopped) return
+            setCollisionNote(errorText(error, 'Failed to load collision'))
+          })
+      }
 
       const resize = () => {
         const parent = canvas.parentElement
@@ -378,6 +396,7 @@ export function SplatViewer({ room }: { room: Room }) {
     spawnQy,
     spawnQz,
     spawnQw,
+    collisionUrl,
   ])
 
   const changeSettings = (partial: Partial<ViewerSettings>) => {
@@ -470,6 +489,21 @@ export function SplatViewer({ room }: { room: Room }) {
           className="pointer-events-none absolute inset-x-0 bottom-4 z-10 text-center text-sm text-white"
         >
           Drag to look. WASD flies. Shift faster, Ctrl slower. R resets.
+          {room.collision ? ' Green lines are collision.' : null}
+        </p>
+      ) : null}
+      {collisionReady ? (
+        <span data-testid="viewer-collision" className="sr-only">
+          Collision
+        </span>
+      ) : null}
+      {collisionNote ? (
+        <p
+          role="alert"
+          data-testid="viewer-collision-error"
+          className="pointer-events-none absolute inset-x-0 bottom-14 z-10 px-8 text-center text-sm text-white"
+        >
+          {collisionNote}
         </p>
       ) : null}
       <button

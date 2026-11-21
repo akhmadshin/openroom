@@ -1,7 +1,7 @@
 /** [x, y, z, w]. [1, 0, 0, 0] is a 180° rotation about X. */
 export type SplatQuaternion = [number, number, number, number]
 
-/** [x, y, z] meters. Translation of the splat object only. */
+/** [x, y, z] meters. Translation of the splat and the collision mesh. */
 export type SplatPosition = [number, number, number]
 
 /**
@@ -18,17 +18,20 @@ export type SpawnPose = {
  * floor, not at eye height.
  *
  * collision is optional. When it is set, the GLB is the collider and contains
- * an object named spawn. Do not rotate or scale that GLB. Omit collision to
- * walk with nothing in the way. The catalog spawn is then the feet and the look.
- * A Blender Camera exported under the name spawn already looks down -Z.
+ * an object named spawn. The only rotation and translation applied to it are
+ * the shared room frame below. Omit collision to walk with nothing in the
+ * way. The catalog spawn is then the feet and the look. A Blender Camera
+ * exported under the name spawn already looks down -Z.
  *
- * splatQuaternion, when present, is applied later to the splat object only.
- * Omit it for identity. Do not invent the OpenCV-to-glTF correction.
+ * splatQuaternion, when present, is the shared room frame. It is applied to
+ * the splat and to the collision mesh. Omit it for identity. Do not invent
+ * the OpenCV-to-glTF correction.
  *
- * splatPosition, when present, moves the splat object only. Together with
- * splatQuaternion [1, 0, 0, 0] it turns the splat 180° about the horizontal
- * axis (y = position.y / 2, z = position.z / 2) instead of reflecting it.
- * The collision GLB is not moved.
+ * splatPosition, when present, is that same frame's translation. Together
+ * with splatQuaternion [1, 0, 0, 0] it turns both files 180° about the
+ * horizontal axis (y = position.y / 2, z = position.z / 2). The GLB's own
+ * node transforms are kept. The viewer draws the collision meshes as a green
+ * wireframe in that frame.
  */
 export type Room = {
   id: string
