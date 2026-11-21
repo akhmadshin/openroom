@@ -84,6 +84,17 @@ export function freeWalkSimulation(simulation: WalkSimulation) {
   simulation.world.free()
 }
 
+/** Place the capsule on `feet` without a collision response. */
+export function teleportWalk(simulation: WalkSimulation, feet: Feet) {
+  simulation.verticalVelocity = 0
+  simulation.body.setNextKinematicTranslation({
+    x: feet.x,
+    y: feet.y + CAPSULE_CENTER_ABOVE_FEET,
+    z: feet.z,
+  })
+  simulation.world.step()
+}
+
 /**
  * One fixed step. The returned feet and the body translation are the same
  * pose: the body sits `CAPSULE_CENTER_ABOVE_FEET` above the feet.

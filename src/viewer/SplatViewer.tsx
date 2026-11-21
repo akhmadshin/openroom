@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 
-import type { Room, SplatQuaternion } from '../rooms/types'
-import { planarBasis, wishVelocity } from './basis'
+import type { Room, SplatPosition, SplatQuaternion } from '../rooms/types'
+import { FlyCamera } from './flyCamera'
+import { attachFlyControls } from './flyControls'
+import type { ViewerSettings } from './settingsStore'
+import { ViewerSettingsPanel } from './ViewerSettings'
 import {
-  FIXED_DT,
-  MAX_FRAME_DT,
-  createWalkSimulation,
-  freeWalkSimulation,
-  initRapier,
-  stepWalk,
-} from './physics'
-import type { Feet, WalkSimulation } from './physics'
-import { readSpawnPose, setRoomSpawn, yawFromPlanarForward } from './spawn'
-import { cookCollisionTrimesh } from './trimesh'
+  applyViewerSettings,
+  clearViewerSettings,
+  hasSavedSettings,
+  loadViewerSettings,
+  normalizeSettings,
+  settingsFromRoom,
+  writeViewerSettings,
+} from './settingsStore'
 
 type LoadPhase =
   | { status: 'loading'; loaded: number; total: number | null }
@@ -23,41 +23,38 @@ type LoadPhase =
   | { status: 'error'; message: string }
 
 const BACKGROUND = 0x111111
-const SPAWN_NODE = 'spawn'
-const COLLISION_COLOR = 0x3dff9a
-// Splats are transparent and draw after opaque meshes. The debug wireframe
-// joins that pass so the lines stay visible over the room.
-const COLLISION_RENDER_ORDER = 1
-const LOOK_SENSITIVITY = 0.002
-const MAX_PITCH = (85 * Math.PI) / 180
-
-type CollisionMesh = {
-  mesh: THREE.Mesh
-  material: THREE.Material | THREE.Material[]
-}
+const MAX_FRAME_DT = 0.1
 
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const eyeHeightRef = useRef(room.eyeHeight)
-  const walkSpeedRef = useRef(room.walkSpeed)
+  const flyRef = useRef<FlyCamera | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settings, setSettings] = useState(() => loadViewerSettings(room))
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const [phase, setPhase] = useState<LoadPhase>({
     status: 'loading',
     loaded: 0,
     total: null,
   })
-  const [collisionError, setCollisionError] = useState<string | null>(null)
-  const [spawnWarning, setSpawnWarning] = useState<string | null>(null)
-  const [collisionDebug, setCollisionDebug] = useState(false)
-  const [walkReady, setWalkReady] = useState(false)
-  const [pointerLocked, setPointerLocked] = useState(false)
   const quaternion = room.splatQuaternion
+  const catalogPosition = room.splatPosition
   const qx = quaternion?.[0]
   const qy = quaternion?.[1]
   const qz = quaternion?.[2]
   const qw = quaternion?.[3]
-
-  eyeHeightRef.current = room.eyeHeight
-  walkSpeedRef.current = room.walkSpeed
+  const px = catalogPosition?.[0]
+  const py = catalogPosition?.[1]
+  const pz = catalogPosition?.[2]
+  const spawn = room.spawn
+  const eyeHeight = room.eyeHeight
+  const spawnX = spawn?.position[0]
+  const spawnY = spawn?.position[1]
+  const spawnZ = spawn?.position[2]
+  const spawnQx = spawn?.quaternion[0]
+  const spawnQy = spawn?.quaternion[1]
+  const spawnQz = spawn?.quaternion[2]
+  const spawnQw = spawn?.quaternion[3]
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -70,7 +67,10 @@ export function SplatViewer({ room }: { room: Room }) {
       qw === undefined
         ? undefined
         : [qx, qy, qz, qw]
-    const collisionUrl = room.collision
+    const splatPosition: SplatPosition | undefined =
+      px === undefined || py === undefined || pz === undefined
+        ? undefined
+        : [px, py, pz]
 
     let stopped = false
     let frameId = 0
@@ -78,117 +78,47 @@ export function SplatViewer({ room }: { room: Room }) {
     let renderer: THREE.WebGLRenderer | undefined
     let spark: SparkRenderer | undefined
     let splat: SplatMesh | undefined
-    let collisionRoot: THREE.Object3D | undefined
-    let collisionMeshes: CollisionMesh[] = []
-    let debugMaterial: THREE.MeshBasicMaterial | undefined
-    let debugOn = false
-    let simulation: WalkSimulation | undefined
+    let controls: { dispose: () => void } | undefined
     let lastNow = performance.now()
-    let accumulator = 0
-    const held = new Set<string>()
-    const look = new THREE.Vector3()
-    const previousForward = { x: 0, y: 0, z: -1 }
-    const currentFeet: Feet = { x: 0, y: 0, z: 0 }
 
-    setCollisionError(null)
-    setSpawnWarning(null)
-    setCollisionDebug(false)
-    setWalkReady(false)
-    setPointerLocked(false)
-    setRoomSpawn(null)
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code === 'KeyC') {
-        if (event.repeat) return
-        if (isTypingTarget(event.target)) return
-        if (!collisionRoot || !debugMaterial) return
-        debugOn = !debugOn
-        applyCollisionDebug(collisionMeshes, debugMaterial, debugOn)
-        setCollisionDebug(debugOn)
-        return
-      }
-      if (!isMoveKey(event.code)) return
-      if (isTypingTarget(event.target)) return
-      if (document.pointerLockElement !== canvas) return
-      event.preventDefault()
-      held.add(event.code)
-    }
-
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (!isMoveKey(event.code)) return
-      held.delete(event.code)
-      if (document.pointerLockElement === canvas) event.preventDefault()
-    }
-
-    const onMouseMove = (event: MouseEvent) => {
-      if (document.pointerLockElement !== canvas) return
-      // Mouse right (movementX > 0) decreases yaw, turning local −Z toward +X.
-      rig.rotation.y -= event.movementX * LOOK_SENSITIVITY
-      // Positive camera.rotation.x looks up. Mouse down decreases pitch.
-      camera.rotation.x = clamp(
-        camera.rotation.x - event.movementY * LOOK_SENSITIVITY,
-        -MAX_PITCH,
-        MAX_PITCH,
-      )
-      camera.rotation.y = 0
-      camera.rotation.z = 0
-      rig.rotation.x = 0
-      rig.rotation.z = 0
-    }
-
-    const onClick = () => {
-      if (!simulation) return
-      if (document.pointerLockElement === canvas) return
-      const request: unknown = canvas.requestPointerLock()
-      if (request instanceof Promise) {
-        void request.catch(() => {})
-      }
-    }
-
-    const onPointerLockChange = () => {
-      if (stopped) return
-      const locked = document.pointerLockElement === canvas
-      if (!locked) held.clear()
-      setPointerLocked(locked)
-    }
+    const scene = new THREE.Scene()
+    const camera = new THREE.PerspectiveCamera(90, 1, 0.05, 500)
+    const fly = new FlyCamera()
+    flyRef.current = fly
+    applyViewerSettings(fly, settingsRef.current)
+    const spawnQuaternion: SplatQuaternion | undefined =
+      spawnX === undefined ||
+      spawnY === undefined ||
+      spawnZ === undefined ||
+      spawnQx === undefined ||
+      spawnQy === undefined ||
+      spawnQz === undefined ||
+      spawnQw === undefined
+        ? undefined
+        : [spawnQx, spawnQy, spawnQz, spawnQw]
+    const keepEntry =
+      hasSavedSettings(room.id) ||
+      (spawnQuaternion !== undefined &&
+        spawnX !== undefined &&
+        spawnY !== undefined &&
+        spawnZ !== undefined)
+    scene.background = new THREE.Color(BACKGROUND)
 
     const stop = () => {
       stopped = true
+      if (flyRef.current === fly) flyRef.current = null
       cancelAnimationFrame(frameId)
       observer?.disconnect()
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      document.removeEventListener('mousemove', onMouseMove)
-      document.removeEventListener('pointerlockchange', onPointerLockChange)
-      canvas.removeEventListener('click', onClick)
-      if (document.pointerLockElement === canvas) document.exitPointerLock()
-      if (simulation) {
-        freeWalkSimulation(simulation)
-        simulation = undefined
-      }
-      disposeCollision(collisionRoot, collisionMeshes, debugMaterial)
-      collisionRoot = undefined
-      collisionMeshes = []
-      debugMaterial = undefined
+      controls?.dispose()
       splat?.dispose()
       spark?.dispose()
       renderer?.dispose()
-      setRoomSpawn(null)
     }
-
-    const scene = new THREE.Scene()
-    const rig = new THREE.Group()
-    const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 500)
-    camera.position.set(0, eyeHeightRef.current, 0)
-    camera.rotation.set(0, 0, 0)
-    rig.add(camera)
-    scene.add(rig)
 
     try {
       renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setClearColor(BACKGROUND, 1)
-      scene.background = new THREE.Color(BACKGROUND)
 
       spark = new SparkRenderer({ renderer })
       scene.add(spark)
@@ -211,17 +141,10 @@ export function SplatViewer({ room }: { room: Room }) {
           splatQuaternion[3],
         )
       }
+      if (splatPosition) {
+        splat.position.set(splatPosition[0], splatPosition[1], splatPosition[2])
+      }
       scene.add(splat)
-
-      debugMaterial = new THREE.MeshBasicMaterial({
-        color: COLLISION_COLOR,
-        wireframe: true,
-        side: THREE.DoubleSide,
-        depthTest: true,
-        depthWrite: false,
-        transparent: true,
-        opacity: 1,
-      })
 
       const resize = () => {
         const parent = canvas.parentElement
@@ -232,61 +155,37 @@ export function SplatViewer({ room }: { room: Room }) {
         if (width === 0 || height === 0) return
         gl.setPixelRatio(Math.min(window.devicePixelRatio, 2))
         gl.setSize(width, height, false)
-        camera.aspect = width / height
-        camera.updateProjectionMatrix()
       }
 
       observer = new ResizeObserver(resize)
       if (canvas.parentElement) observer.observe(canvas.parentElement)
       resize()
 
-      window.addEventListener('keydown', onKeyDown)
-      window.addEventListener('keyup', onKeyUp)
-      document.addEventListener('mousemove', onMouseMove)
-      document.addEventListener('pointerlockchange', onPointerLockChange)
-      canvas.addEventListener('click', onClick)
+      const controlsBinding = attachFlyControls(canvas, camera, fly, () => {
+        const next = { ...settingsRef.current, height: fly.position.y }
+        settingsRef.current = next
+        setSettings(next)
+        writeViewerSettings(room.id, next)
+      })
+      controls = controlsBinding
+
+      const draw = () => {
+        const width = canvas.clientWidth
+        const height = canvas.clientHeight
+        fly.apply(camera, width, height)
+        renderer?.render(scene, camera)
+      }
+      draw()
 
       const loop = (now: number) => {
         if (stopped) return
         frameId = requestAnimationFrame(loop)
-
         let frameDt = (now - lastNow) / 1000
         lastNow = now
         if (!Number.isFinite(frameDt) || frameDt < 0) frameDt = 0
         if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
-
-        const sim = simulation
-        if (sim) {
-          camera.position.set(0, eyeHeightRef.current, 0)
-          const locked = document.pointerLockElement === canvas
-          const axes = locked ? movementAxes(held) : { forward: 0, strafe: 0 }
-          camera.getWorldDirection(look)
-          const basis = planarBasis(
-            { x: look.x, y: look.y, z: look.z },
-            previousForward,
-          )
-          previousForward.x = basis.forward.x
-          previousForward.y = 0
-          previousForward.z = basis.forward.z
-          const wish = wishVelocity(
-            basis.forward,
-            basis.right,
-            axes.forward,
-            axes.strafe,
-            walkSpeedRef.current,
-          )
-          accumulator += frameDt
-          while (accumulator >= FIXED_DT) {
-            const next = stepWalk(sim, wish, FIXED_DT)
-            currentFeet.x = next.x
-            currentFeet.y = next.y
-            currentFeet.z = next.z
-            accumulator -= FIXED_DT
-          }
-          rig.position.set(currentFeet.x, currentFeet.y, currentFeet.z)
-        }
-
-        renderer?.render(scene, camera)
+        controlsBinding.update(frameDt)
+        draw()
       }
       frameId = requestAnimationFrame(loop)
 
@@ -294,6 +193,7 @@ export function SplatViewer({ room }: { room: Room }) {
       void mesh.initialized
         .then(() => {
           if (stopped) return
+          placeRoom(scene, mesh, fly, keepEntry)
           setPhase({ status: 'ready' })
         })
         .catch((error: unknown) => {
@@ -303,94 +203,6 @@ export function SplatViewer({ room }: { room: Room }) {
             message: errorText(error, 'Failed to load splat'),
           })
         })
-
-      const loader = new GLTFLoader()
-      void loader.loadAsync(collisionUrl).then(
-        (gltf) => {
-          if (stopped) {
-            disposeCollision(
-              gltf.scene,
-              collectCollisionMeshes(gltf.scene),
-              undefined,
-            )
-            return
-          }
-          // Shared meters, Y-up, and origin. Do not rotate or scale the GLB.
-          // splatQuaternion stays on the splat object only.
-          collisionMeshes = collectCollisionMeshes(gltf.scene)
-          collisionRoot = gltf.scene
-          scene.add(gltf.scene)
-          gltf.scene.updateWorldMatrix(true, true)
-          const spawn = gltf.scene.getObjectByName(SPAWN_NODE)
-          if (!spawn) {
-            setRoomSpawn(null)
-            const warning = `Missing node "${SPAWN_NODE}" in ${collisionUrl}`
-            console.warn(warning)
-            setSpawnWarning(warning)
-            return
-          }
-          const pose = readSpawnPose(spawn)
-          setRoomSpawn(pose)
-          const position = pose.position
-          const direction = pose.direction
-          console.log(
-            `spawn position ${position.x} ${position.y} ${position.z} direction ${direction.x} ${direction.y} ${direction.z}`,
-          )
-          const cooked = cookCollisionTrimesh(gltf.scene)
-          if (!cooked) {
-            setCollisionError(
-              `Failed to load ${collisionUrl}. The collision mesh has no triangles.`,
-            )
-            return
-          }
-          void startWalk(cooked.vertices, cooked.indices, pose)
-        },
-        (error: unknown) => {
-          if (stopped) return
-          setCollisionError(collisionLoadError(error, collisionUrl))
-        },
-      )
-
-      const startWalk = async (
-        vertices: Float32Array,
-        indices: Uint32Array,
-        pose: { position: THREE.Vector3; direction: THREE.Vector3 },
-      ) => {
-        try {
-          await initRapier()
-        } catch (error) {
-          if (stopped) return
-          setCollisionError(collisionLoadError(error, collisionUrl))
-          return
-        }
-        if (stopped) return
-        let created: WalkSimulation
-        try {
-          created = createWalkSimulation(vertices, indices, pose.position)
-        } catch (error) {
-          setCollisionError(collisionLoadError(error, collisionUrl))
-          return
-        }
-        currentFeet.x = pose.position.x
-        currentFeet.y = pose.position.y
-        currentFeet.z = pose.position.z
-        rig.position.set(currentFeet.x, currentFeet.y, currentFeet.z)
-        rig.rotation.set(0, yawFromPlanarForward(pose.direction), 0)
-        camera.rotation.set(0, 0, 0)
-        camera.position.set(0, eyeHeightRef.current, 0)
-        rig.updateWorldMatrix(true, true)
-        camera.getWorldDirection(look)
-        const basis = planarBasis(
-          { x: look.x, y: look.y, z: look.z },
-          previousForward,
-        )
-        previousForward.x = basis.forward.x
-        previousForward.y = 0
-        previousForward.z = basis.forward.z
-        accumulator = 0
-        simulation = created
-        setWalkReady(true)
-      }
     } catch (error) {
       setPhase({
         status: 'error',
@@ -399,14 +211,89 @@ export function SplatViewer({ room }: { room: Room }) {
     }
 
     return stop
-  }, [room.splat, room.collision, qx, qy, qz, qw])
+  }, [
+    room.id,
+    room.splat,
+    qx,
+    qy,
+    qz,
+    qw,
+    px,
+    py,
+    pz,
+    eyeHeight,
+    spawnX,
+    spawnY,
+    spawnZ,
+    spawnQx,
+    spawnQy,
+    spawnQz,
+    spawnQw,
+  ])
+
+  const changeSettings = (partial: Partial<ViewerSettings>) => {
+    const next = normalizeSettings({ ...settingsRef.current, ...partial })
+    settingsRef.current = next
+    setSettings(next)
+    writeViewerSettings(room.id, next)
+    const fly = flyRef.current
+    if (!fly) return
+    if (partial.speed !== undefined) fly.setSpeed(next.speed)
+    if (partial.height !== undefined) fly.setHeight(next.height)
+    if (
+      partial.startX !== undefined ||
+      partial.startY !== undefined ||
+      partial.startZ !== undefined ||
+      partial.pitch !== undefined ||
+      partial.yaw !== undefined
+    ) {
+      fly.setEntry(next.startX, next.startY, next.startZ, next.pitch, next.yaw)
+    }
+  }
+
+  const useCurrentView = () => {
+    const fly = flyRef.current
+    if (!fly) return
+    changeSettings({
+      height: fly.position.y,
+      startX: fly.position.x,
+      startY: fly.position.y,
+      startZ: fly.position.z,
+      pitch: fly.pitch,
+      yaw: fly.yaw,
+    })
+  }
+
+  const goToStart = () => {
+    const fly = flyRef.current
+    const current = settingsRef.current
+    if (!fly) return
+    fly.setEntry(
+      current.startX,
+      current.startY,
+      current.startZ,
+      current.pitch,
+      current.yaw,
+    )
+    fly.goToEntry()
+    changeSettings({ height: current.startY })
+  }
+
+  const resetRoom = () => {
+    clearViewerSettings(room.id)
+    const catalog = settingsFromRoom(room)
+    settingsRef.current = catalog
+    setSettings(catalog)
+    const fly = flyRef.current
+    if (fly) applyViewerSettings(fly, catalog)
+  }
 
   return (
     <>
       <canvas
         ref={canvasRef}
         data-testid="viewer-canvas"
-        className="absolute inset-0 block"
+        className="absolute inset-0 block touch-none"
       />
       {phase.status === 'loading' ? (
         <p
@@ -425,136 +312,58 @@ export function SplatViewer({ room }: { room: Room }) {
           {phase.message} {room.splat}
         </p>
       ) : null}
-      {collisionError ? (
+      {phase.status === 'ready' ? (
         <p
-          role="alert"
-          data-testid="collision-error"
-          className="pointer-events-none absolute inset-x-0 bottom-16 z-10 bg-black/75 px-8 py-2 text-center text-lg text-white"
+          data-testid="viewer-hint"
+          className="pointer-events-none absolute inset-x-0 bottom-4 z-10 text-center text-sm text-white"
         >
-          {collisionError}
+          Drag to look. WASD flies. Shift faster, Ctrl slower. R resets.
         </p>
       ) : null}
-      {spawnWarning ? (
-        <p
-          role="status"
-          data-testid="spawn-warning"
-          className="pointer-events-none absolute inset-x-0 bottom-16 z-10 bg-black/75 px-8 py-2 text-center text-sm text-amber-200"
-        >
-          {spawnWarning}
-        </p>
-      ) : null}
-      {walkReady && !pointerLocked ? (
-        <p
-          data-testid="click-to-walk"
-          className="pointer-events-none absolute inset-x-0 bottom-28 z-10 text-center text-lg text-white"
-        >
-          Click to walk
-        </p>
-      ) : null}
-      {pointerLocked ? (
-        <p
-          data-testid="walk-hint"
-          className="pointer-events-none absolute inset-x-0 bottom-10 z-10 text-center text-sm text-white"
-        >
-          WASD or arrows to walk. C toggles collision.
-        </p>
-      ) : null}
-      {collisionDebug ? (
-        <p
-          data-testid="collision-label"
-          className="pointer-events-none absolute bottom-4 left-4 z-10 text-sm text-[#3dff9a]"
-        >
-          collision
-        </p>
-      ) : null}
+      <button
+        type="button"
+        data-testid="viewer-settings-open"
+        className="absolute top-4 right-4 z-20 rounded bg-black/50 px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-black/70"
+        onClick={() => setSettingsOpen(true)}
+      >
+        Settings
+      </button>
+      <ViewerSettingsPanel
+        open={settingsOpen}
+        settings={settings}
+        onChange={changeSettings}
+        onUseView={useCurrentView}
+        onGoToStart={goToStart}
+        onReset={resetRoom}
+        onClose={() => setSettingsOpen(false)}
+      />
     </>
   )
 }
 
-function movementAxes(held: ReadonlySet<string>): {
-  forward: number
-  strafe: number
-} {
-  let forward = 0
-  let strafe = 0
-  if (held.has('KeyW') || held.has('ArrowUp')) forward += 1
-  if (held.has('KeyS') || held.has('ArrowDown')) forward -= 1
-  if (held.has('KeyA') || held.has('ArrowLeft')) strafe -= 1
-  if (held.has('KeyD') || held.has('ArrowRight')) strafe += 1
-  return { forward, strafe }
-}
-
-function isMoveKey(code: string): boolean {
-  return (
-    code === 'KeyW' ||
-    code === 'KeyA' ||
-    code === 'KeyS' ||
-    code === 'KeyD' ||
-    code === 'ArrowUp' ||
-    code === 'ArrowDown' ||
-    code === 'ArrowLeft' ||
-    code === 'ArrowRight'
-  )
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (value < min) return min
-  if (value > max) return max
-  return value
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
-  )
-}
-
-function collectCollisionMeshes(root: THREE.Object3D): CollisionMesh[] {
-  const meshes: CollisionMesh[] = []
-  root.traverse((object) => {
-    if (!(object instanceof THREE.Mesh)) return
-    object.visible = false
-    object.renderOrder = COLLISION_RENDER_ORDER
-    meshes.push({ mesh: object, material: object.material })
-  })
-  return meshes
-}
-
-function applyCollisionDebug(
-  meshes: CollisionMesh[],
-  material: THREE.Material,
-  on: boolean,
+function placeRoom(
+  scene: THREE.Scene,
+  splat: SplatMesh,
+  fly: FlyCamera,
+  enteredAtSpawn: boolean,
 ) {
-  for (const entry of meshes) {
-    entry.mesh.material = on ? material : entry.material
-    entry.mesh.visible = on
+  const center = new THREE.Vector3()
+  let radius = 1
+  try {
+    scene.updateMatrixWorld(true)
+    const box = splat.getBoundingBox(true).clone()
+    box.applyMatrix4(splat.matrixWorld)
+    if (!box.isEmpty()) {
+      box.getCenter(center)
+      const next = box.getSize(new THREE.Vector3()).length() * 0.5
+      if (Number.isFinite(next) && next > 0) radius = next
+    }
+  } catch {
+    radius = 1
   }
-}
-
-function disposeCollision(
-  root: THREE.Object3D | undefined,
-  meshes: CollisionMesh[],
-  debugMaterial: THREE.Material | undefined,
-) {
-  root?.removeFromParent()
-  const geometries = new Set<THREE.BufferGeometry>()
-  const materials = new Set<THREE.Material>()
-  for (const entry of meshes) {
-    geometries.add(entry.mesh.geometry)
-    const owned = Array.isArray(entry.material)
-      ? entry.material
-      : [entry.material]
-    for (const material of owned) materials.add(material)
-  }
-  for (const geometry of geometries) geometry.dispose()
-  for (const material of materials) material.dispose()
-  debugMaterial?.dispose()
-}
-
-function collisionLoadError(error: unknown, url: string): string {
-  const detail = errorText(error, 'Could not load the collision mesh')
-  if (detail.includes(url)) return detail
-  return `Failed to load ${url}. ${detail}`
+  fly.setBounds(center, radius)
+  if (enteredAtSpawn) return
+  fly.frame(center, radius)
 }
 
 function loadingText(loaded: number, total: number | null): string {

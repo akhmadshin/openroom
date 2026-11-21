@@ -1,4 +1,4 @@
-import type { Room, SplatQuaternion } from './types'
+import type { Room, SpawnPose, SplatPosition, SplatQuaternion } from './types'
 import { DEFAULT_EYE_HEIGHT, DEFAULT_WALK_SPEED } from './types'
 
 export const ROOM_MANIFEST_URL = '/rooms/index.json'
@@ -61,7 +61,7 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
 
   const title = readString(entry, 'title', index)
   const splat = readAssetUrl(entry, 'splat', index, '.spz')
-  const collision = readAssetUrl(entry, 'collision', index, '.glb')
+  const collision = readOptionalAssetUrl(entry, 'collision', index, '.glb')
   const eyeHeight = readOptionalNumber(
     entry,
     'eyeHeight',
@@ -75,10 +75,21 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
     DEFAULT_WALK_SPEED,
   )
   const splatQuaternion = readQuaternion(entry, index)
+  const splatPosition = readPosition(entry, index)
+  const spawn = readSpawn(entry, index)
 
-  const room: Room = { id, title, splat, collision, eyeHeight, walkSpeed }
+  const room: Room = { id, title, splat, eyeHeight, walkSpeed }
+  if (collision) {
+    room.collision = collision
+  }
   if (splatQuaternion) {
     room.splatQuaternion = splatQuaternion
+  }
+  if (splatPosition) {
+    room.splatPosition = splatPosition
+  }
+  if (spawn) {
+    room.spawn = spawn
   }
   return room
 }
@@ -93,6 +104,18 @@ function readString(
     throw new Error(`rooms[${index}].${field} must be a non-empty string`)
   }
   return value
+}
+
+function readOptionalAssetUrl(
+  room: Record<string, unknown>,
+  field: 'collision',
+  index: number,
+  extension: '.glb',
+): string | undefined {
+  if (!Object.hasOwn(room, field) || room[field] === undefined) {
+    return undefined
+  }
+  return readAssetUrl(room, field, index, extension)
 }
 
 function readAssetUrl(
@@ -164,6 +187,106 @@ function readQuaternion(
   }
 
   return [x, y, z, w]
+}
+
+function readSpawn(
+  room: Record<string, unknown>,
+  index: number,
+): SpawnPose | undefined {
+  if (!Object.hasOwn(room, 'spawn') || room.spawn === undefined) {
+    return undefined
+  }
+  const value = room.spawn
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`rooms[${index}].spawn must be an object`)
+  }
+  const spawn = value as Record<string, unknown>
+  return {
+    position: readVec3(spawn.position, index, 'spawn.position'),
+    quaternion: readQuat(spawn.quaternion, index, 'spawn.quaternion'),
+  }
+}
+
+function readVec3(
+  value: unknown,
+  index: number,
+  field: string,
+): [number, number, number] {
+  if (!Array.isArray(value) || value.length !== 3) {
+    throw new Error(
+      `rooms[${index}].${field} must be an [x, y, z] array of finite numbers`,
+    )
+  }
+  const [x, y, z] = value
+  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) {
+    throw new Error(
+      `rooms[${index}].${field} must be an [x, y, z] array of finite numbers`,
+    )
+  }
+  return [x, y, z]
+}
+
+function readQuat(
+  value: unknown,
+  index: number,
+  field: string,
+): SplatQuaternion {
+  if (!Array.isArray(value) || value.length !== 4) {
+    throw new Error(
+      `rooms[${index}].${field} must be an [x, y, z, w] array of finite numbers`,
+    )
+  }
+  const [x, y, z, w] = value
+  if (
+    !isFiniteNumber(x) ||
+    !isFiniteNumber(y) ||
+    !isFiniteNumber(z) ||
+    !isFiniteNumber(w)
+  ) {
+    throw new Error(
+      `rooms[${index}].${field} must be an [x, y, z, w] array of finite numbers`,
+    )
+  }
+  return [x, y, z, w]
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function readPosition(
+  room: Record<string, unknown>,
+  index: number,
+): SplatPosition | undefined {
+  if (
+    !Object.hasOwn(room, 'splatPosition') ||
+    room.splatPosition === undefined
+  ) {
+    return undefined
+  }
+
+  const value = room.splatPosition
+  if (!Array.isArray(value) || value.length !== 3) {
+    throw new Error(
+      `rooms[${index}].splatPosition must be an [x, y, z] array of finite numbers`,
+    )
+  }
+
+  const [x, y, z] = value
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof z !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z)
+  ) {
+    throw new Error(
+      `rooms[${index}].splatPosition must be an [x, y, z] array of finite numbers`,
+    )
+  }
+
+  return [x, y, z]
 }
 
 function isAbsoluteUrl(value: string): boolean {

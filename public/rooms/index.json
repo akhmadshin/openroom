@@ -4,9 +4,27 @@
       "id": "kitchen",
       "title": "Kitchen",
       "splat": "/rooms/kitchen/splat.spz",
-      "collision": "/rooms/kitchen/collision.glb",
       "eyeHeight": 1.6,
-      "walkSpeed": 1.4
+      "walkSpeed": 1.4,
+      "splatQuaternion": [1, 0, 0, 0],
+      "splatPosition": [0, 2.312, -1.861],
+      "spawn": {
+        "position": [-0.5, 1.156, -1],
+        "quaternion": [0, 1, 0, 0]
+      }
+    },
+    {
+      "id": "room2",
+      "title": "Room 2",
+      "splat": "/rooms/room2/model_room2.spz",
+      "eyeHeight": 1.6,
+      "walkSpeed": 1.4,
+      "splatQuaternion": [1, 0, 0, 0],
+      "splatPosition": [0, -0.015, -0.016],
+      "spawn": {
+        "position": [0.8, -1.615, -1.2],
+        "quaternion": [0, -1, 0, 0]
+      }
     }
   ]
 }

@@ -23,7 +23,7 @@ function RoomPage() {
     <div className="relative h-full overflow-hidden">
       <div data-testid="viewer-root" className="absolute inset-0">
         <SplatViewer
-          key={`${room.id}\0${room.splat}\0${room.collision}\0${room.splatQuaternion?.join(',') ?? ''}`}
+          key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
           room={room}
         />
       </div>
