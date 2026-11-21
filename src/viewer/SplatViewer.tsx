@@ -5,6 +5,14 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 import type { Room, SplatPosition, SplatQuaternion } from '../rooms/types'
 import { FlyCamera } from './flyCamera'
 import { attachFlyControls } from './flyControls'
+import { createSplatFrame } from './splatFrame'
+import type { SplatFrame } from './splatFrame'
+import {
+  floorMinorEigenvalue,
+  readSpzFlags,
+  sparkMinPixelRadius,
+  splatKernel,
+} from './splatKernel'
 import type { ViewerSettings } from './settingsStore'
 import { ViewerSettingsPanel } from './ViewerSettings'
 import {
@@ -24,6 +32,10 @@ type LoadPhase =
 
 const BACKGROUND = 0x000000
 const MAX_FRAME_DT = 0.1
+/** Top of Spark's useful range. The runtime default is sqrt(8). */
+const MAX_STD_DEV = Math.sqrt(9)
+/** Spark's own cap. A smaller framebuffer must not go below it. */
+const PIXEL_RADIUS_FLOOR = 512
 
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -76,10 +88,12 @@ export function SplatViewer({ room }: { room: Room }) {
     let frameId = 0
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
+    let frame: SplatFrame | null = null
     let spark: SparkRenderer | undefined
     let splat: SplatMesh | undefined
     let controls: { dispose: () => void } | undefined
     let lastNow = performance.now()
+    const headerAbort = new AbortController()
 
     const scene = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(90, 1, 0.05, 500)
@@ -106,12 +120,14 @@ export function SplatViewer({ room }: { room: Room }) {
 
     const stop = () => {
       stopped = true
+      headerAbort.abort()
       if (flyRef.current === fly) flyRef.current = null
       cancelAnimationFrame(frameId)
       observer?.disconnect()
       controls?.dispose()
       splat?.dispose()
       spark?.dispose()
+      frame?.dispose()
       renderer?.dispose()
     }
 
@@ -121,13 +137,49 @@ export function SplatViewer({ room }: { room: Room }) {
       // linear encode when the output is already sRGB, so Three.js tone mapping does not regrade the splats.
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setClearColor(BACKGROUND, 1)
+      // Settled SuperSplat composites into RGBA16F. Without the extension the
+      // canvas draw below keeps the display values.
+      frame = createSplatFrame(renderer)
 
       spark = new SparkRenderer({
         renderer,
-        sortRadial: false,
-        focalAdjustment: 2,
+        // Radial order matches SuperSplat's default Sort Mode. Spark measures
+        // distance; the editor keys the squared distance. The order is the same.
+        // Leave focalAdjustment at 1: Spark folds it into both the covariance
+        // and the NDC scale, so 2 only shrinks splats that hit maxPixelRadius
+        // and opens holes in nearby walls.
+        // Classic 3DGS filter until the header says Mip-Splatting. Spark's default
+        // blurAmount of 0.3 also scales opacity down, which a flags-0 file was not trained with.
+        sortRadial: true,
+        maxStdDev: MAX_STD_DEV,
+        minPixelRadius: sparkMinPixelRadius(MAX_STD_DEV),
+        ...splatKernel(0),
       })
+      spark.material.vertexShader = floorMinorEigenvalue(
+        spark.material.vertexShader,
+      )
+      spark.material.needsUpdate = true
       scene.add(spark)
+      const sparkRenderer = spark
+      if (frame) {
+        // An offscreen target makes Spark linearize. SuperSplat blends the
+        // gamma-encoded color in the float target, so keep the display values.
+        const drawSplats = sparkRenderer.onBeforeRender.bind(sparkRenderer)
+        sparkRenderer.onBeforeRender = (gl, roomScene, roomCamera) => {
+          drawSplats(gl, roomScene, roomCamera)
+          sparkRenderer.uniforms.encodeLinear.value = false
+        }
+      }
+      void readSpzFlags(room.splat, headerAbort.signal)
+        .then((flags) => {
+          if (stopped) return
+          const kernel = splatKernel(flags)
+          sparkRenderer.blurAmount = kernel.blurAmount
+          sparkRenderer.preBlurAmount = kernel.preBlurAmount
+        })
+        .catch(() => {
+          // The probe failed or the view unmounted. The classic kernel stays.
+        })
 
       splat = new SplatMesh({
         url: room.splat,
@@ -161,6 +213,13 @@ export function SplatViewer({ room }: { room: Room }) {
         if (width === 0 || height === 0) return
         gl.setPixelRatio(Math.min(window.devicePixelRatio, 2))
         gl.setSize(width, height, false)
+        // A cap below the framebuffer cuts a large gaussian on a nearby wall.
+        if (spark) {
+          spark.maxPixelRadius = Math.max(
+            PIXEL_RADIUS_FLOOR,
+            Math.hypot(gl.domElement.width, gl.domElement.height),
+          )
+        }
       }
 
       observer = new ResizeObserver(resize)
@@ -179,7 +238,9 @@ export function SplatViewer({ room }: { room: Room }) {
         const width = canvas.clientWidth
         const height = canvas.clientHeight
         fly.apply(camera, width, height)
-        renderer?.render(scene, camera)
+        if (!renderer) return
+        if (frame) frame.present(renderer, scene, camera)
+        else renderer.render(scene, camera)
       }
       draw()
 
