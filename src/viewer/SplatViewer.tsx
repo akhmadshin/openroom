@@ -22,7 +22,7 @@ type LoadPhase =
   | { status: 'ready' }
   | { status: 'error'; message: string }
 
-const BACKGROUND = 0x111111
+const BACKGROUND = 0x000000
 const MAX_FRAME_DT = 0.1
 
 export function SplatViewer({ room }: { room: Room }) {
@@ -117,6 +117,8 @@ export function SplatViewer({ room }: { room: Room }) {
 
     try {
       renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+      // Spark writes spherical-harmonic color to an sRGB canvas and skips the extra
+      // linear encode when the output is already sRGB, so Three.js tone mapping does not regrade the splats.
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setClearColor(BACKGROUND, 1)
 
