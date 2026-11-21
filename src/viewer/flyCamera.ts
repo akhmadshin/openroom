@@ -7,7 +7,25 @@ import * as THREE from 'three'
  * that camera matrix, then flattened so world Y stays locked. There is no
  * collision response.
  */
-export const FLY_FOV = 90
+/** Longer-side field of view in degrees. Three.js `camera.fov` is the derived vertical value. */
+export const FLY_FOV = 60
+
+/**
+ * Vertical degrees for a longer-side field of view.
+ * Wide viewports keep `longerSideDegrees` across the width.
+ * A zero width or height uses aspect 1, so vertical stays the longer-side fov.
+ */
+export function verticalFov(
+  longerSideDegrees: number,
+  width: number,
+  height: number,
+): number {
+  if (!(width > 0) || !(height > 0) || height > width) return longerSideDegrees
+  const half = THREE.MathUtils.degToRad(longerSideDegrees) * 0.5
+  return THREE.MathUtils.radToDeg(
+    2 * Math.atan(Math.tan(half) * (height / width)),
+  )
+}
 
 const ANGLE_DAMPING = 0.95
 // Stay off exactly ±90 so YXZ does not lose yaw at the pole.
@@ -56,6 +74,8 @@ export class FlyCamera {
   private hasSpawn = false
   /** World height. Movement never changes it; place() sets it. */
   private lockedY = 0
+  /** Vertical degrees last assigned to `camera.fov`. Look scale is this over 120. */
+  private verticalDegrees = FLY_FOV
 
   /** Near and far planes. Does not move the camera. */
   setBounds(center: THREE.Vector3, radius: number) {
@@ -111,12 +131,13 @@ export class FlyCamera {
 
   /**
    * Fallback when the catalog has no spawn. Three-quarter view that fits
-   * `radius` in the vertical field of view. Outlier centers make this far.
+   * `radius` in the 16:9 vertical field of view. Outlier centers make this far.
    */
   frame(center: THREE.Vector3, radius: number) {
     const safeRadius = Number.isFinite(radius) ? Math.max(radius, 1e-3) : 1
+    const vertical = verticalFov(FLY_FOV, 16, 9)
     const distance =
-      safeRadius / Math.sin(THREE.MathUtils.degToRad(FLY_FOV) * 0.5)
+      safeRadius / Math.sin(THREE.MathUtils.degToRad(vertical) * 0.5)
     focusOffset(FRAME_AZIMUTH, FRAME_ELEVATION, _offset)
     _probe.rotation.order = 'YXZ'
     _probe.up.set(0, 1, 0)
@@ -197,7 +218,8 @@ export class FlyCamera {
   apply(camera: THREE.PerspectiveCamera, width: number, height: number) {
     const aspect = width > 0 && height > 0 ? width / height : 1
     camera.aspect = aspect
-    camera.fov = FLY_FOV
+    camera.fov = verticalFov(FLY_FOV, width, height)
+    this.verticalDegrees = camera.fov
     const radius = Math.max(this.sceneRadius, 1e-3)
     const reach = this.position.distanceTo(this.sceneCenter) + radius
     camera.near = Math.min(0.05, Math.max(0.01, radius * 0.001))
@@ -208,7 +230,10 @@ export class FlyCamera {
 
   private addLook(dx: number, dy: number, sensitivity: number) {
     const scale =
-      ORBIT_SPEED * (FLY_FOV / 120) * sensitivity * DISPLACEMENT_SCALE
+      ORBIT_SPEED *
+      (this.verticalDegrees / 120) *
+      sensitivity *
+      DISPLACEMENT_SCALE
     this.targetYaw -= dx * scale
     this.targetPitch = clamp(
       this.targetPitch - dy * scale,
