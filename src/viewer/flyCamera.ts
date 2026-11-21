@@ -8,7 +8,7 @@ import * as THREE from 'three'
  * collision response.
  */
 /** Longer-side field of view in degrees. Three.js `camera.fov` is the derived vertical value. */
-export const FLY_FOV = 85
+export const FLY_FOV = 115
 
 /**
  * Vertical degrees for a longer-side field of view.

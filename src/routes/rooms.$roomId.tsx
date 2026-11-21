@@ -20,16 +20,18 @@ function RoomPage() {
   const room = Route.useLoaderData()
 
   return (
-    <div className="relative h-full overflow-hidden">
-      <div data-testid="viewer-root" className="absolute inset-0">
-        <SplatViewer
-          key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
-          room={room}
-        />
+    <div className="relative h-full overflow-hidden bg-black">
+      <div className="relative mx-auto h-full w-full max-w-[1080px]">
+        <div data-testid="viewer-root" className="absolute inset-0">
+          <SplatViewer
+            key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
+            room={room}
+          />
+        </div>
+        <h1 className="pointer-events-none relative z-10 p-8 text-4xl font-bold text-white">
+          {room.title}
+        </h1>
       </div>
-      <h1 className="pointer-events-none relative z-10 p-8 text-4xl font-bold text-white">
-        {room.title}
-      </h1>
     </div>
   )
 }

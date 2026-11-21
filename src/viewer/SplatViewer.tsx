@@ -212,7 +212,9 @@ export function SplatViewer({ room }: { room: Room }) {
         const height = parent.clientHeight
         if (width === 0 || height === 0) return
         gl.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-        gl.setSize(width, height, false)
+        // The bitmap is the canvas's intrinsic size. Without a CSS size it
+        // draws at that many CSS pixels and spills past the 1440 column.
+        gl.setSize(width, height, true)
         // A cap below the framebuffer cuts a large gaussian on a nearby wall.
         if (spark) {
           spark.maxPixelRadius = Math.max(
@@ -361,7 +363,7 @@ export function SplatViewer({ room }: { room: Room }) {
       <canvas
         ref={canvasRef}
         data-testid="viewer-canvas"
-        className="absolute inset-0 block touch-none"
+        className="absolute inset-0 block h-full w-full touch-none"
       />
       {phase.status === 'loading' ? (
         <p

@@ -15,7 +15,7 @@
     },
     {
       "id": "room2",
-      "title": "Room 2",
+      "title": "404",
       "splat": "/rooms/room2/model_room2.spz",
       "eyeHeight": 1.6,
       "walkSpeed": 1.4,
