@@ -111,6 +111,13 @@ export function ViewerSettingsPanel({
             step="0.1"
             onCommit={(speed) => onChange({ speed })}
           />
+          <NumberField
+            label="Field of view"
+            testId="viewer-settings-fov"
+            value={settings.fov}
+            step="1"
+            onCommit={(fov) => onChange({ fov })}
+          />
         </div>
         <div className="mt-5 flex flex-wrap gap-2">
           <button

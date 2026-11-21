@@ -1,6 +1,6 @@
 import type { Room } from '../rooms/types'
 import type { FlyCamera } from './flyCamera'
-import { poseFromSpawn } from './flyCamera'
+import { FLY_FOV, poseFromSpawn } from './flyCamera'
 
 export type ViewerSettings = {
   height: number
@@ -10,6 +10,7 @@ export type ViewerSettings = {
   pitch: number
   yaw: number
   speed: number
+  fov: number
 }
 
 const FIELDS = [
@@ -44,6 +45,7 @@ export function settingsFromRoom(room: Room): ViewerSettings {
     pitch: pose?.pitch ?? 0,
     yaw: pose?.yaw ?? 0,
     speed: DEFAULT_SPEED,
+    fov: FLY_FOV,
   }
 }
 
@@ -70,12 +72,14 @@ export function normalizeSettings(settings: ViewerSettings): ViewerSettings {
     ...settings,
     pitch: clamp(settings.pitch, -89.9, 89.9),
     speed: clamp(settings.speed, 0.1, 30),
+    fov: clamp(settings.fov, 20, 120),
   }
 }
 
 export function applyViewerSettings(fly: FlyCamera, settings: ViewerSettings) {
   const next = normalizeSettings(settings)
   fly.setSpeed(next.speed)
+  fly.setFov(next.fov)
   fly.setEntry(next.startX, next.startY, next.startZ, next.pitch, next.yaw)
   fly.goToEntry()
   fly.setHeight(next.height)
@@ -97,18 +101,29 @@ function readSaved(roomId: string): ViewerSettings | null {
   if (!raw) return null
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!isSettings(parsed)) return null
-    return normalizeSettings(parsed)
+    const settings = settingsFromSaved(parsed)
+    if (!settings) return null
+    return normalizeSettings(settings)
   } catch {
     return null
   }
 }
 
-function isSettings(value: unknown): value is ViewerSettings {
-  if (typeof value !== 'object' || value === null) return false
+function settingsFromSaved(value: unknown): ViewerSettings | null {
+  if (typeof value !== 'object' || value === null) return null
   const record = value as Record<string, unknown>
-  return FIELDS.every(
-    (field) =>
-      typeof record[field] === 'number' && Number.isFinite(record[field]),
-  )
+  const numbers = {} as Record<(typeof FIELDS)[number], number>
+  for (const field of FIELDS) {
+    const item = record[field]
+    if (typeof item !== 'number' || !Number.isFinite(item)) return null
+    numbers[field] = item
+  }
+  let fov = FLY_FOV
+  if ('fov' in record) {
+    if (typeof record.fov !== 'number' || !Number.isFinite(record.fov)) {
+      return null
+    }
+    fov = record.fov
+  }
+  return { ...numbers, fov }
 }

@@ -245,6 +245,7 @@ export function SplatViewer({ room }: { room: Room }) {
     const fly = flyRef.current
     if (!fly) return
     if (partial.speed !== undefined) fly.setSpeed(next.speed)
+    if (partial.fov !== undefined) fly.setFov(next.fov)
     if (partial.height !== undefined) fly.setHeight(next.height)
     if (
       partial.startX !== undefined ||

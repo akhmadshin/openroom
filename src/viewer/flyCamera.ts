@@ -34,6 +34,8 @@ const MAX_PITCH = 89.9
 const DEFAULT_SPEED = 4
 const MIN_SPEED = 0.1
 const MAX_SPEED = 30
+const MIN_FOV = 20
+const MAX_FOV = 120
 const ACCEL_DAMPING = 0.992
 const DECEL_DAMPING = 0.993
 const VELOCITY_STOP = 1e-4
@@ -68,6 +70,8 @@ export class FlyCamera {
   private moveZ = 0
   private moveMultiplier = 1
   private moveSpeed = DEFAULT_SPEED
+  /** Longer-side field of view in degrees. `apply` turns this into `camera.fov`. */
+  private longerSideFov = FLY_FOV
   private readonly spawnPosition = new THREE.Vector3()
   private spawnPitch = 0
   private spawnYaw = 0
@@ -127,6 +131,12 @@ export class FlyCamera {
   setSpeed(speed: number) {
     if (!Number.isFinite(speed)) return
     this.moveSpeed = clamp(speed, MIN_SPEED, MAX_SPEED)
+  }
+
+  /** Longer-side field of view in degrees. Does not move the camera. */
+  setFov(fov: number) {
+    if (!Number.isFinite(fov)) return
+    this.longerSideFov = clamp(fov, MIN_FOV, MAX_FOV)
   }
 
   /**
@@ -218,7 +228,7 @@ export class FlyCamera {
   apply(camera: THREE.PerspectiveCamera, width: number, height: number) {
     const aspect = width > 0 && height > 0 ? width / height : 1
     camera.aspect = aspect
-    camera.fov = verticalFov(FLY_FOV, width, height)
+    camera.fov = verticalFov(this.longerSideFov, width, height)
     this.verticalDegrees = camera.fov
     const radius = Math.max(this.sceneRadius, 1e-3)
     const reach = this.position.distanceTo(this.sceneCenter) + radius
