@@ -2,6 +2,12 @@ import type * as THREE from 'three'
 
 import type { FlyCamera } from './flyCamera'
 
+/** Touches that start here move. Touches to the right of it look. */
+const MOVE_ZONE = 0.5
+const STICK_RADIUS = 56
+/** Fraction of the stick radius that does not start moving. */
+const DEAD_ZONE = 0.18
+
 const FLY_KEYS = new Set([
   'KeyW',
   'KeyA',
@@ -14,8 +20,11 @@ const FLY_KEYS = new Set([
 ])
 
 /**
- * Pointer and keys for the viewer Fly Camera. Left-drag looks. Right-click
- * and the wheel do not move the camera. WASD does not turn on pointer lock.
+ * Pointer and keys for the viewer Fly Camera. A left click on the scene
+ * hides the cursor and the camera follows the mouse until Esc. A touch on
+ * the left half is a move stick (up is forward, the same axes as WASD). A
+ * touch on the right half looks, in the same direction as the mouse.
+ * Right-click and the wheel do not move the camera.
  */
 export function attachFlyControls(
   canvas: HTMLCanvasElement,
@@ -23,75 +32,180 @@ export function attachFlyControls(
   fly: FlyCamera,
   onReset?: () => void,
   onActivity?: () => void,
+  moveStick?: HTMLElement | null,
 ) {
-  let leftDown = false
-  let pointerId = -1
-  let lastX = 0
-  let lastY = 0
   const held = new Set<string>()
   const touches: { id: number; x: number; y: number }[] = []
+  let moveTouch: {
+    id: number
+    originX: number
+    originY: number
+    strafe: number
+    forward: number
+    power: number
+  } | null = null
+  const knob = moveStick?.querySelector<HTMLElement>('[data-knob]') ?? null
   const axis = { x: 0, y: 0, z: 0 }
   const wake = () => onActivity?.()
+  const looking = () => document.pointerLockElement === canvas
+  // The lock recenters the cursor and the first delta is that jump.
+  let ignoreWarp = false
 
-  const releaseMouse = (id: number) => {
-    leftDown = false
-    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
+  const releaseLook = () => {
+    if (looking()) document.exitPointerLock()
+  }
+
+  const localPoint = (event: PointerEvent) => {
+    const rect = canvas.getBoundingClientRect()
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      width: rect.width,
+    }
+  }
+
+  const hideStick = () => {
+    if (!moveStick) return
+    moveStick.style.display = ''
+    if (knob) knob.style.transform = 'translate(-50%, -50%)'
+  }
+
+  const showStick = (
+    originX: number,
+    originY: number,
+    dx: number,
+    dy: number,
+  ) => {
+    if (!moveStick) return
+    const dist = Math.hypot(dx, dy)
+    const scale = dist > STICK_RADIUS ? STICK_RADIUS / dist : 1
+    moveStick.style.display = 'block'
+    moveStick.style.left = `${originX}px`
+    moveStick.style.top = `${originY}px`
+    if (knob) {
+      knob.style.transform = `translate(calc(-50% + ${dx * scale}px), calc(-50% + ${dy * scale}px))`
+    }
+  }
+
+  const capture = (id: number) => {
+    try {
+      canvas.setPointerCapture(id)
+    } catch {
+      // The id is already gone. The gesture still tracks events on the canvas.
+    }
+  }
+
+  const release = (id: number) => {
+    try {
+      if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
+    } catch {
+      // Already released.
+    }
+  }
+
+  const endMove = (id: number) => {
+    if (!moveTouch || moveTouch.id !== id) return false
+    release(id)
+    moveTouch = null
+    hideStick()
+    wake()
+    return true
   }
 
   const pointerDown = (event: PointerEvent) => {
     if (event.pointerType === 'mouse') {
-      if (event.button !== 0) return
-      canvas.setPointerCapture(event.pointerId)
-      pointerId = event.pointerId
-      leftDown = true
-      lastX = event.offsetX
-      lastY = event.offsetY
+      if (event.button !== 0 || looking()) return
+      // The browser hides the cursor once the lock starts. Movement then
+      // arrives as movementX/Y with no button held. The first delta is the
+      // cursor recentering, so it is dropped.
+      ignoreWarp = true
+      const lock = canvas.requestPointerLock()
+      void Promise.resolve(lock).catch(() => {
+        ignoreWarp = false
+      })
       return
     }
     if (event.pointerType !== 'touch') return
-    if (touches.length === 0) canvas.setPointerCapture(event.pointerId)
-    touches.push({ id: event.pointerId, x: event.offsetX, y: event.offsetY })
+    event.preventDefault()
+    const point = localPoint(event)
+    capture(event.pointerId)
+    if (!moveTouch && point.x < point.width * MOVE_ZONE) {
+      moveTouch = {
+        id: event.pointerId,
+        originX: point.x,
+        originY: point.y,
+        strafe: 0,
+        forward: 0,
+        power: 0,
+      }
+      showStick(point.x, point.y, 0, 0)
+      wake()
+      return
+    }
+    touches.push({ id: event.pointerId, x: point.x, y: point.y })
   }
 
   const pointerUp = (event: PointerEvent) => {
-    if (event.pointerType === 'mouse') {
-      if (event.button !== 0) return
-      leftDown = false
-      releaseMouse(event.pointerId)
-      return
-    }
+    if (event.pointerType === 'mouse') return
+    if (endMove(event.pointerId)) return
     const next = touches.filter((touch) => touch.id !== event.pointerId)
     touches.splice(0, touches.length, ...next)
-    if (touches.length === 0 && canvas.hasPointerCapture(event.pointerId)) {
-      canvas.releasePointerCapture(event.pointerId)
-    }
+    release(event.pointerId)
   }
 
   const pointerMove = (event: PointerEvent) => {
-    if (event.pointerType === 'mouse') {
-      if (!leftDown || event.pointerId !== pointerId) return
-      const dx = event.offsetX - lastX
-      const dy = event.offsetY - lastY
-      lastX = event.offsetX
-      lastY = event.offsetY
-      if ((event.buttons & 1) === 0) {
-        releaseMouse(event.pointerId)
-        return
+    if (event.pointerType !== 'touch') return
+    if (moveTouch && event.pointerId === moveTouch.id) {
+      const point = localPoint(event)
+      const dx = point.x - moveTouch.originX
+      const dy = point.y - moveTouch.originY
+      const dist = Math.hypot(dx, dy)
+      const power = Math.min(1, dist / STICK_RADIUS)
+      if (power < DEAD_ZONE || dist === 0) {
+        moveTouch.strafe = 0
+        moveTouch.forward = 0
+        moveTouch.power = 0
+      } else {
+        const scaled = (power - DEAD_ZONE) / (1 - DEAD_ZONE)
+        moveTouch.strafe = dx / dist
+        // Screen up is forward, the same direction as W.
+        moveTouch.forward = -dy / dist
+        moveTouch.power = scaled
       }
-      fly.lookPixels(dx, dy)
+      showStick(moveTouch.originX, moveTouch.originY, dx, dy)
       wake()
       return
     }
     const touch = touches.find((entry) => entry.id === event.pointerId)
     if (!touch) return
-    const dx = event.offsetX - touch.x
-    const dy = event.offsetY - touch.y
-    touch.x = event.offsetX
-    touch.y = event.offsetY
+    const point = localPoint(event)
+    const dx = point.x - touch.x
+    const dy = point.y - touch.y
+    touch.x = point.x
+    touch.y = point.y
     if (touches.length === 1) {
       fly.lookTouch(dx, dy)
       wake()
     }
+  }
+
+  const mouseMove = (event: MouseEvent) => {
+    if (!looking()) return
+    if (ignoreWarp) {
+      ignoreWarp = false
+      return
+    }
+    if (event.movementX === 0 && event.movementY === 0) return
+    fly.lookPixels(event.movementX, event.movementY)
+    wake()
+  }
+
+  const onLockChange = () => {
+    if (!looking()) ignoreWarp = false
+  }
+
+  const onLockError = () => {
+    ignoreWarp = false
   }
 
   const wheel = (event: WheelEvent) => {
@@ -136,9 +250,12 @@ export function attachFlyControls(
   }
 
   const clearHeld = () => {
-    const active = held.size > 0 || leftDown
+    const active = held.size > 0 || looking() || moveTouch !== null
     held.clear()
-    leftDown = false
+    releaseLook()
+    if (moveTouch) endMove(moveTouch.id)
+    for (const touch of touches) release(touch.id)
+    touches.splice(0, touches.length)
     if (active) wake()
   }
 
@@ -150,12 +267,15 @@ export function attachFlyControls(
     event.preventDefault()
   }
 
-  canvas.addEventListener('pointerdown', pointerDown)
+  canvas.addEventListener('pointerdown', pointerDown, { passive: false })
   canvas.addEventListener('pointerup', pointerUp)
   canvas.addEventListener('pointercancel', pointerUp)
-  canvas.addEventListener('pointermove', pointerMove)
+  canvas.addEventListener('pointermove', pointerMove, { passive: false })
   canvas.addEventListener('wheel', wheel, { passive: false })
   canvas.addEventListener('contextmenu', contextMenu)
+  document.addEventListener('mousemove', mouseMove)
+  document.addEventListener('pointerlockchange', onLockChange)
+  document.addEventListener('pointerlockerror', onLockError)
   window.addEventListener('keydown', keyDown, true)
   window.addEventListener('keyup', keyUp, true)
   window.addEventListener('blur', clearHeld)
@@ -164,19 +284,30 @@ export function attachFlyControls(
   return {
     update(dt: number) {
       fillAxis(held, axis)
-      fly.setMove(axis.x, axis.y, axis.z, moveMultiplier(held))
+      let multiplier = moveMultiplier(held)
+      if (moveTouch) {
+        axis.x = moveTouch.strafe
+        axis.y = 0
+        axis.z = moveTouch.forward
+        multiplier = moveTouch.power
+      }
+      fly.setMove(axis.x, axis.y, axis.z, multiplier)
       fly.update(dt, camera)
     },
     dispose() {
-      if (pointerId !== -1 && canvas.hasPointerCapture(pointerId)) {
-        canvas.releasePointerCapture(pointerId)
-      }
+      releaseLook()
+      if (moveTouch) endMove(moveTouch.id)
+      else hideStick()
+      for (const touch of touches) release(touch.id)
       canvas.removeEventListener('pointerdown', pointerDown)
       canvas.removeEventListener('pointerup', pointerUp)
       canvas.removeEventListener('pointercancel', pointerUp)
       canvas.removeEventListener('pointermove', pointerMove)
       canvas.removeEventListener('wheel', wheel)
       canvas.removeEventListener('contextmenu', contextMenu)
+      document.removeEventListener('mousemove', mouseMove)
+      document.removeEventListener('pointerlockchange', onLockChange)
+      document.removeEventListener('pointerlockerror', onLockError)
       window.removeEventListener('keydown', keyDown, true)
       window.removeEventListener('keyup', keyUp, true)
       window.removeEventListener('blur', clearHeld)

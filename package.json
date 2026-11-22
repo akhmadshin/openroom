@@ -23,7 +23,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tailwindcss": "^4.1.18",
-    "three": "0.180.0"
+    "three": "0.180.0",
+    "three-mesh-bvh": "^0.9.18"
   },
   "devDependencies": {
     "@tanstack/devtools-vite": "0.8.7",

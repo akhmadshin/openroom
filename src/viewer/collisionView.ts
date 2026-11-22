@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
+import { createWallBlock } from './collisionBlock'
+
 /**
  * Spark draws in the transparent pass at group order 0 and does not write
  * depth. This group is sorted after that pass.
@@ -9,6 +11,10 @@ const GROUP_ORDER = 1
 
 export type CollisionView = {
   root: THREE.Group
+  /** Keep a world position out of these meshes. Y is unchanged. */
+  block: (next: THREE.Vector3, previous: THREE.Vector3) => void
+  /** Green wireframe. Off until the page URL has a `debug` query. */
+  setLinesVisible: (visible: boolean) => void
   dispose: () => void
 }
 
@@ -26,7 +32,9 @@ export function loadCollisionView(url: string): Promise<CollisionView> {
  * A filled depth pass runs after the splats, biased slightly away from the
  * camera, and the wireframe is tested against it. Lines stay on the nearest
  * surface instead of covering the far walls. Splats have already written
- * their color, so the lines do not hide the room.
+ * their color, so the lines do not hide the room. Both passes start hidden.
+ * The fly camera still stops against these wire meshes, after the caller
+ * has put the room frame on the root.
  */
 export function presentCollision(source: THREE.Object3D): CollisionView {
   source.updateMatrixWorld(true)
@@ -64,6 +72,8 @@ export function presentCollision(source: THREE.Object3D): CollisionView {
 
   const geometries: THREE.BufferGeometry[] = []
   const seenMaterials = new Set<THREE.Material>()
+  const wires: THREE.Mesh[] = []
+  const drawings: THREE.Mesh[] = []
 
   for (const sourceMesh of meshes) {
     geometries.push(sourceMesh.geometry)
@@ -75,7 +85,10 @@ export function presentCollision(source: THREE.Object3D): CollisionView {
     wireMesh.name = sourceMesh.name
     depthMesh.renderOrder = 0
     wireMesh.renderOrder = 1
+    wires.push(wireMesh)
     for (const mesh of [depthMesh, wireMesh]) {
+      mesh.visible = false
+      drawings.push(mesh)
       root.add(mesh)
       mesh.matrix.copy(world)
       mesh.matrix.decompose(mesh.position, mesh.quaternion, mesh.scale)
@@ -83,13 +96,19 @@ export function presentCollision(source: THREE.Object3D): CollisionView {
   }
 
   for (const material of seenMaterials) material.dispose()
+  const walls = createWallBlock(wires)
 
   let disposed = false
   return {
     root,
+    block: walls.block,
+    setLinesVisible(visible: boolean) {
+      for (const mesh of drawings) mesh.visible = visible
+    },
     dispose() {
       if (disposed) return
       disposed = true
+      walls.dispose()
       root.removeFromParent()
       for (const geometry of new Set(geometries)) geometry.dispose()
       depthMaterial.dispose()

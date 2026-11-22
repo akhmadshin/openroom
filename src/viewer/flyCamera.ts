@@ -2,10 +2,11 @@ import * as THREE from 'three'
 
 /**
  * SuperSplat viewer Fly Camera (playcanvas/supersplat-viewer fly-controller
- * and keyboard-mouse). This is not the editor fly mode and not pointer lock.
- * Yaw and pitch are written onto the camera, and movement is read back from
- * that camera matrix, then flattened so world Y stays locked. There is no
- * collision response.
+ * and keyboard-mouse). This is not the editor fly mode. Yaw and pitch are
+ * written onto the camera, and movement is read back from that camera
+ * matrix, then flattened so world Y stays locked. Mouse look arrives as
+ * pixel deltas from pointer lock in flyControls. When a room has a collision
+ * mesh, setWallBlock stops that horizontal move against it.
  */
 /** Longer-side field of view in degrees. Three.js `camera.fov` is the derived vertical value. */
 export const FLY_FOV = 115
@@ -54,7 +55,10 @@ const _forward = new THREE.Vector3()
 const _right = new THREE.Vector3()
 const _axis = new THREE.Vector3()
 const _targetVelocity = new THREE.Vector3()
+const _beforeMove = new THREE.Vector3()
 const _probe = new THREE.PerspectiveCamera()
+
+export type WallBlock = (next: THREE.Vector3, previous: THREE.Vector3) => void
 
 export class FlyCamera {
   readonly position = new THREE.Vector3()
@@ -80,6 +84,8 @@ export class FlyCamera {
   private hasSpawn = false
   /** World height. Movement never changes it; place() sets it. */
   private lockedY = 0
+  /** Horizontal stop against the room collision mesh. Null when there is none. */
+  private wallBlock: WallBlock | null = null
   /** Vertical degrees last assigned to `camera.fov`. Look scale is this over 120. */
   private verticalDegrees = FLY_FOV
 
@@ -127,6 +133,16 @@ export class FlyCamera {
     if (!Number.isFinite(y)) return
     this.lockedY = y
     this.position.y = y
+    this.keepOutsideWalls()
+  }
+
+  /**
+   * Horizontal collision against the drawn room mesh. `block` may change
+   * x and z. Null clears it. Does not change the look.
+   */
+  setWallBlock(block: WallBlock | null) {
+    this.wallBlock = block
+    this.keepOutsideWalls()
   }
 
   /** Cruise speed in meters per second, before Shift or Ctrl. */
@@ -182,16 +198,17 @@ export class FlyCamera {
     this.moveZ = 0
     this.moveMultiplier = 1
     this.lockedY = this.position.y
+    this.keepOutsideWalls()
   }
 
-  /** Left-drag. `dx` right and `dy` down, in CSS pixels. */
+  /** Mouse look. `dx` right and `dy` down, in CSS pixels. */
   lookPixels(dx: number, dy: number) {
     this.addLook(dx, dy, MOUSE_SENSITIVITY)
   }
 
-  /** One-finger drag. The viewer inverts it so the scene follows the finger. */
+  /** One-finger drag. `dx` right and `dy` down, same direction as the mouse. */
   lookTouch(dx: number, dy: number) {
-    this.addLook(-dx, -dy, TOUCH_SENSITIVITY)
+    this.addLook(dx, dy, TOUCH_SENSITIVITY)
   }
 
   /**
@@ -231,8 +248,19 @@ export class FlyCamera {
     else _forward.set(_right.z, 0, -_right.x)
     const mx = this.velocity.x * step
     const mz = this.velocity.z * step
+    _beforeMove.set(this.position.x, this.lockedY, this.position.z)
     this.position.addScaledVector(_right, mx)
     this.position.addScaledVector(_forward, mz)
+    this.position.y = this.lockedY
+    this.wallBlock?.(this.position, _beforeMove)
+    this.position.y = this.lockedY
+  }
+
+  /** Push x/z out of the collision mesh. Y stays locked. */
+  private keepOutsideWalls() {
+    if (!this.wallBlock) return
+    _beforeMove.copy(this.position)
+    this.wallBlock(this.position, _beforeMove)
     this.position.y = this.lockedY
   }
 

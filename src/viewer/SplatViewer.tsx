@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRouterState } from '@tanstack/react-router'
 import * as THREE from 'three'
 import { fromHalf, SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 
@@ -63,6 +64,12 @@ export function SplatViewer({ room }: { room: Room }) {
   })
   const [collisionReady, setCollisionReady] = useState(false)
   const [collisionNote, setCollisionNote] = useState<string | null>(null)
+  const collisionViewRef = useRef<CollisionView | null>(null)
+  const moveStickRef = useRef<HTMLDivElement>(null)
+  const coarsePointer = useCoarsePointer()
+  const showLines = useDebugQuery()
+  const showLinesRef = useRef(showLines)
+  showLinesRef.current = showLines
   const quaternion = room.splatQuaternion
   const catalogPosition = room.splatPosition
   const qx = quaternion?.[0]
@@ -150,6 +157,9 @@ export function SplatViewer({ room }: { room: Room }) {
       cancelAnimationFrame(progressFrame)
       observer?.disconnect()
       controls?.dispose()
+      fly.setWallBlock(null)
+      if (collisionViewRef.current === collision)
+        collisionViewRef.current = null
       collision?.dispose()
       collision = undefined
       try {
@@ -283,8 +293,11 @@ export function SplatViewer({ room }: { room: Room }) {
               return
             }
             collision = view
+            collisionViewRef.current = view
+            view.setLinesVisible(showLinesRef.current)
             applyRoomFrame(view.root, splatQuaternion, splatPosition)
             scene.add(view.root)
+            fly.setWallBlock(view.block)
             setCollisionReady(true)
             wake()
           })
@@ -340,6 +353,7 @@ export function SplatViewer({ room }: { room: Room }) {
           writeViewerSettings(room.id, next)
         },
         wake,
+        moveStickRef.current,
       )
       controls = controlsBinding
 
@@ -398,6 +412,11 @@ export function SplatViewer({ room }: { room: Room }) {
     spawnQw,
     collisionUrl,
   ])
+
+  useEffect(() => {
+    collisionViewRef.current?.setLinesVisible(showLines)
+    wakeRef.current?.()
+  }, [showLines])
 
   const changeSettings = (partial: Partial<ViewerSettings>) => {
     const next = normalizeSettings({ ...settingsRef.current, ...partial })
@@ -464,7 +483,7 @@ export function SplatViewer({ room }: { room: Room }) {
       <canvas
         ref={canvasRef}
         data-testid="viewer-canvas"
-        className="absolute inset-0 block h-full w-full touch-none"
+        className="absolute inset-0 block h-full w-full touch-none select-none"
       />
       {phase.status === 'loading' ? (
         <p
@@ -483,13 +502,30 @@ export function SplatViewer({ room }: { room: Room }) {
           {phase.message} {room.splat}
         </p>
       ) : null}
+      <div
+        ref={moveStickRef}
+        data-testid="viewer-move-stick"
+        aria-hidden="true"
+        className="pointer-events-none absolute z-20 hidden size-28 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white/50 bg-black/30"
+      >
+        <div
+          data-knob
+          className="absolute top-1/2 left-1/2 size-11 rounded-full bg-white/90"
+        />
+      </div>
       {phase.status === 'ready' ? (
         <p
           data-testid="viewer-hint"
-          className="pointer-events-none absolute inset-x-0 bottom-4 z-10 text-center text-sm text-white"
+          className="pointer-events-none absolute inset-x-0 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 text-center text-sm text-white"
         >
-          Drag to look. WASD flies. Shift faster, Ctrl slower. R resets.
-          {room.collision ? ' Green lines are collision.' : null}
+          {coarsePointer
+            ? 'Drag the right side to look. Drag the left side to move.'
+            : 'Click to look. Esc frees the cursor. WASD flies. Shift faster, Ctrl slower. R resets.'}
+          {room.collision
+            ? showLines
+              ? ' Walls stop you. Green lines are collision.'
+              : ' Walls stop you.'
+            : null}
         </p>
       ) : null}
       {collisionReady ? (
@@ -607,6 +643,30 @@ function loadingText(loaded: number, total: number | null): string {
   }
   if (loaded > 0) return `Loading ${loaded} bytes`
   return 'Loading…'
+}
+
+function useCoarsePointer() {
+  const [coarse, setCoarse] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches,
+  )
+  useEffect(() => {
+    const media = window.matchMedia('(pointer: coarse)')
+    const onChange = () => setCoarse(media.matches)
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+  return coarse
+}
+
+/** True when the URL search string contains a `debug` parameter, including `?debug`. */
+function useDebugQuery(): boolean {
+  const searchStr = useRouterState({
+    select: (state) => state.location.searchStr,
+  })
+  const query = searchStr.startsWith('?') ? searchStr.slice(1) : searchStr
+  return new URLSearchParams(query).has('debug')
 }
 
 function errorText(error: unknown, fallback: string): string {

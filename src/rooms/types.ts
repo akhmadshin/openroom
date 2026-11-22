@@ -30,8 +30,9 @@ export type SpawnPose = {
  * splatPosition, when present, is that same frame's translation. Together
  * with splatQuaternion [1, 0, 0, 0] it turns both files 180° about the
  * horizontal axis (y = position.y / 2, z = position.z / 2). The GLB's own
- * node transforms are kept. The viewer draws the collision meshes as a green
- * wireframe in that frame.
+ * node transforms are kept. The viewer stops the fly camera against those
+ * meshes. It draws them as a green wireframe in that frame only when the
+ * page URL has a debug search parameter (`?debug`).
  */
 export type Room = {
   id: string
