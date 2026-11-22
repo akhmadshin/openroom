@@ -6,7 +6,7 @@ import { fromHalf, SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 import type { Room, SplatPosition, SplatQuaternion } from '../rooms/types'
 import { FlyCamera } from './flyCamera'
 import { attachFlyControls } from './flyControls'
-import { createSplatFrame, supportsSplatComposite } from './splatFrame'
+import { createSplatFrame, probeViewerGL } from './splatFrame'
 import type { SplatFrame } from './splatFrame'
 import {
   floorMinorEigenvalue,
@@ -39,14 +39,28 @@ const MAX_FRAME_DT = 0.1
 /** Spark's default is 0, which readback-sorts on every view change. */
 const MIN_SORT_INTERVAL_MS = 32
 /**
+ * A software sort reads every splat depth back to the CPU. At 32 ms that
+ * lands on every movement frame once a frame itself takes longer.
+ */
+const SOFTWARE_SORT_INTERVAL_MS = 250
+/**
+ * Spark sorts after the file is ready, and the canvas stays black until
+ * that result is drawn. Keep framing until the first splats appear.
+ */
+const FIRST_SORT_MS = 8000
+/**
  * Clip radius when a catalog spawn exists. Far is still at least 500 m.
  * Scanning every gaussian only to size that sphere is skipped.
  */
 const SPAWN_CLIP_RADIUS = 25
 /** Top of Spark's useful range. The runtime default is sqrt(8). */
 const MAX_STD_DEV = Math.sqrt(9)
+/** Bottom of the range Spark still calls acceptable. Quad area scales with this squared. */
+const SOFTWARE_MAX_STD_DEV = Math.sqrt(4)
 /** Spark's own cap. A smaller framebuffer must not go below it. */
 const PIXEL_RADIUS_FLOOR = 512
+const HARDWARE_PIXEL_RATIO = 2
+const SOFTWARE_PIXEL_RATIO = 1
 
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -57,6 +71,11 @@ export function SplatViewer({ room }: { room: Room }) {
   const [settings, setSettings] = useState(() => loadViewerSettings(room))
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+  const frameRef = useRef<SplatFrame | null>(null)
+  const rendererReadyRef = useRef(false)
+  const hardwareRef = useRef(true)
+  const [glEpoch, setGlEpoch] = useState(0)
+  const [antialiasAvailable, setAntialiasAvailable] = useState(true)
   const [phase, setPhase] = useState<LoadPhase>({
     status: 'loading',
     loaded: 0,
@@ -112,6 +131,8 @@ export function SplatViewer({ room }: { room: Room }) {
     let progressLoaded = 0
     let progressTotal: number | null = null
     let loadSettled = false
+    let splatsShown = false
+    let readyAt = 0
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
     let frame: SplatFrame | null = null
@@ -150,6 +171,8 @@ export function SplatViewer({ room }: { room: Room }) {
       stopped = true
       loadSettled = true
       headerAbort.abort()
+      if (frameRef.current === frame) frameRef.current = null
+      rendererReadyRef.current = false
       if (flyRef.current === fly) flyRef.current = null
       wakeRef.current = null
       cancelAnimationFrame(frameId)
@@ -193,9 +216,16 @@ export function SplatViewer({ room }: { room: Room }) {
       if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
       controlsBinding.update(frameDt)
       draw()
+      if (spark && spark.activeSplats > 0) splatsShown = true
       // stop() zeroes frameId if the view unmounted during this tick.
       if (frameId === 0) return
-      if (fly.needsFrame()) frameId = requestAnimationFrame(loop)
+      const waitingForSplats =
+        loadSettled &&
+        !splatsShown &&
+        readyAt > 0 &&
+        now - readyAt < FIRST_SORT_MS
+      if (fly.needsFrame() || waitingForSplats)
+        frameId = requestAnimationFrame(loop)
       else frameId = 0
     }
 
@@ -207,18 +237,29 @@ export function SplatViewer({ room }: { room: Room }) {
     wakeRef.current = wake
 
     try {
-      const composite = supportsSplatComposite()
+      const { hardware, composite } = probeViewerGL()
+      hardwareRef.current = hardware
+      const antialias = hardware && settingsRef.current.antialias
+      const maxStdDev = hardware ? MAX_STD_DEV : SOFTWARE_MAX_STD_DEV
+      const pixelRatioCap = hardware
+        ? HARDWARE_PIXEL_RATIO
+        : SOFTWARE_PIXEL_RATIO
+      // Canvas MSAA only covers a direct draw. The half-float path samples
+      // its own target, so the context stays off unless that target is unavailable.
       renderer = new THREE.WebGLRenderer({
         canvas,
-        antialias: !composite,
+        antialias: antialias && !composite,
       })
       // Spark writes spherical-harmonic color to an sRGB canvas and skips the extra
       // linear encode when the output is already sRGB, so Three.js tone mapping does not regrade the splats.
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioCap))
       renderer.setClearColor(BACKGROUND, 1)
-      // Settled SuperSplat composites into RGBA16F. Without the extension the
-      // canvas draw below keeps the display values.
-      frame = createSplatFrame(renderer)
+      // Settled SuperSplat composites into RGBA16F. Without the extension,
+      // or on a software renderer, the canvas draw keeps the display values.
+      frame = composite ? createSplatFrame(renderer, antialias) : null
+      frameRef.current = frame
+      rendererReadyRef.current = true
+      setAntialiasAvailable(hardware && (frame ? frame.msaaSupported : true))
 
       spark = new SparkRenderer({
         renderer,
@@ -230,15 +271,20 @@ export function SplatViewer({ room }: { room: Room }) {
         // Classic 3DGS filter until the header says Mip-Splatting. Spark's default
         // blurAmount of 0.3 also scales opacity down, which a flags-0 file was not trained with.
         sortRadial: true,
-        minSortIntervalMs: MIN_SORT_INTERVAL_MS,
-        maxStdDev: MAX_STD_DEV,
-        minPixelRadius: sparkMinPixelRadius(MAX_STD_DEV),
+        minSortIntervalMs: hardware
+          ? MIN_SORT_INTERVAL_MS
+          : SOFTWARE_SORT_INTERVAL_MS,
+        maxStdDev,
+        minPixelRadius: sparkMinPixelRadius(maxStdDev),
         ...splatKernel(0),
       })
       spark.material.vertexShader = floorMinorEigenvalue(
         spark.material.vertexShader,
       )
       spark.material.needsUpdate = true
+      // The sort that fills the frame finishes after the draw that started
+      // it. Without this the loop has already idled and the picture stays black.
+      spark.onDirty = () => wake()
       scene.add(spark)
       const sparkRenderer = spark
       if (frame) {
@@ -256,6 +302,7 @@ export function SplatViewer({ room }: { room: Room }) {
           const kernel = splatKernel(flags)
           sparkRenderer.blurAmount = kernel.blurAmount
           sparkRenderer.preBlurAmount = kernel.preBlurAmount
+          wake()
         })
         .catch(() => {
           // The probe failed or the view unmounted. The classic kernel stays.
@@ -314,7 +361,7 @@ export function SplatViewer({ room }: { room: Room }) {
         const width = parent.clientWidth
         const height = parent.clientHeight
         if (width === 0 || height === 0) return
-        const pixelRatio = Math.min(window.devicePixelRatio, 2)
+        const pixelRatio = Math.min(window.devicePixelRatio, pixelRatioCap)
         const bufferWidth = Math.floor(width * pixelRatio)
         const bufferHeight = Math.floor(height * pixelRatio)
         if (
@@ -329,11 +376,14 @@ export function SplatViewer({ room }: { room: Room }) {
         // draws at that many CSS pixels and spills past the 1440 column.
         gl.setSize(width, height, true)
         // A cap below the framebuffer cuts a large gaussian on a nearby wall.
+        // Software fill cannot afford a full-screen quad, so it keeps Spark's 512.
         if (spark) {
-          spark.maxPixelRadius = Math.max(
-            PIXEL_RADIUS_FLOOR,
-            Math.hypot(gl.domElement.width, gl.domElement.height),
-          )
+          spark.maxPixelRadius = hardware
+            ? Math.max(
+                PIXEL_RADIUS_FLOOR,
+                Math.hypot(gl.domElement.width, gl.domElement.height),
+              )
+            : PIXEL_RADIUS_FLOOR
         }
         wake()
       }
@@ -371,6 +421,7 @@ export function SplatViewer({ room }: { room: Room }) {
             return
           }
           loadSettled = true
+          readyAt = performance.now()
           cancelAnimationFrame(progressFrame)
           placeRoom(scene, mesh, fly, keepEntry)
           setPhase({ status: 'ready' })
@@ -411,6 +462,7 @@ export function SplatViewer({ room }: { room: Room }) {
     spawnQz,
     spawnQw,
     collisionUrl,
+    glEpoch,
   ])
 
   useEffect(() => {
@@ -423,8 +475,18 @@ export function SplatViewer({ room }: { room: Room }) {
     settingsRef.current = next
     setSettings(next)
     writeViewerSettings(room.id, next)
+    if (partial.antialias !== undefined && hardwareRef.current) {
+      if (frameRef.current) frameRef.current.setAntialias(next.antialias)
+      else if (rendererReadyRef.current) {
+        setPhase({ status: 'loading', loaded: 0, total: null })
+        setGlEpoch((epoch) => epoch + 1)
+      }
+    }
     const fly = flyRef.current
-    if (!fly) return
+    if (!fly) {
+      wakeRef.current?.()
+      return
+    }
     if (partial.speed !== undefined) fly.setSpeed(next.speed)
     if (partial.fov !== undefined) fly.setFov(next.fov)
     if (partial.height !== undefined) fly.setHeight(next.height)
@@ -475,6 +537,13 @@ export function SplatViewer({ room }: { room: Room }) {
     setSettings(catalog)
     const fly = flyRef.current
     if (fly) applyViewerSettings(fly, catalog)
+    // Software has no multisampling. Recreating the context would reload the cloud.
+    if (hardwareRef.current && frameRef.current) {
+      frameRef.current.setAntialias(catalog.antialias)
+    } else if (hardwareRef.current && rendererReadyRef.current) {
+      setPhase({ status: 'loading', loaded: 0, total: null })
+      setGlEpoch((epoch) => epoch + 1)
+    }
     wakeRef.current?.()
   }
 
@@ -558,6 +627,7 @@ export function SplatViewer({ room }: { room: Room }) {
         onGoToStart={goToStart}
         onReset={resetRoom}
         onClose={closeSettings}
+        antialiasAvailable={antialiasAvailable}
       />
     </>
   )

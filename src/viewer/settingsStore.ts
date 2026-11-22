@@ -11,6 +11,8 @@ export type ViewerSettings = {
   yaw: number
   speed: number
   fov: number
+  /** Multisample the splat target. Off unless the user turns it on. */
+  antialias: boolean
 }
 
 const FIELDS = [
@@ -23,7 +25,8 @@ const FIELDS = [
   'speed',
 ] as const
 
-const DEFAULT_SPEED = 4
+const DEFAULT_SPEED = 2
+const DEFAULT_ANTIALIAS = false
 
 export function settingsFromRoom(room: Room): ViewerSettings {
   const spawn = room.spawn
@@ -46,6 +49,7 @@ export function settingsFromRoom(room: Room): ViewerSettings {
     yaw: pose?.yaw ?? 0,
     speed: DEFAULT_SPEED,
     fov: FLY_FOV,
+    antialias: DEFAULT_ANTIALIAS,
   }
 }
 
@@ -73,6 +77,7 @@ export function normalizeSettings(settings: ViewerSettings): ViewerSettings {
     pitch: clamp(settings.pitch, -89.9, 89.9),
     speed: clamp(settings.speed, 0.1, 30),
     fov: clamp(settings.fov, 20, 120),
+    antialias: settings.antialias === true,
   }
 }
 
@@ -125,5 +130,10 @@ function settingsFromSaved(value: unknown): ViewerSettings | null {
     }
     fov = record.fov
   }
-  return { ...numbers, fov }
+  let antialias = DEFAULT_ANTIALIAS
+  if ('antialias' in record) {
+    if (typeof record.antialias !== 'boolean') return null
+    antialias = record.antialias
+  }
+  return { ...numbers, fov, antialias }
 }

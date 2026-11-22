@@ -32,7 +32,7 @@ const ANGLE_DAMPING = 0.95
 // Stay off exactly ±90 so YXZ does not lose yaw at the pole.
 const MIN_PITCH = -89.9
 const MAX_PITCH = 89.9
-const DEFAULT_SPEED = 4
+const DEFAULT_SPEED = 2
 const MIN_SPEED = 0.1
 const MAX_SPEED = 30
 const MIN_FOV = 20

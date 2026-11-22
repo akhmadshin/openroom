@@ -1,29 +1,91 @@
 import * as THREE from 'three'
 
+/** Matches the sample count browsers usually give a canvas with antialias on. */
+const MSAA_SAMPLES = 4
+
 export type SplatFrame = {
   present: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.Camera,
   ) => void
+  /** False when this GPU cannot multisample an RGBA16F target. */
+  readonly msaaSupported: boolean
+  setAntialias: (enabled: boolean) => void
   dispose: () => void
 }
 
 /**
- * True when the splat pass can composite into RGBA16F. The canvas then only
- * receives a nearest blit, so the viewer context does not need multisampling.
+ * One throwaway context for both questions. `failIfMajorPerformanceCaveat`
+ * returns null when the browser would use SwiftShader or llvmpipe, and the
+ * viewer's own context must not use that flag or the page will not start.
+ * Composite is the RGBA16F path. Software renderers skip it: half-float
+ * blending is the slow part of a splat frame.
  */
-export function supportsSplatComposite(): boolean {
-  if (typeof document === 'undefined') return false
-  if (THREE.ColorManagement.workingColorSpace !== THREE.LinearSRGBColorSpace) {
-    return false
-  }
+export function probeViewerGL(): { hardware: boolean; composite: boolean } {
+  if (typeof document === 'undefined')
+    return { hardware: true, composite: false }
   const probe = document.createElement('canvas')
-  const gl = probe.getContext('webgl2')
-  if (!gl) return false
-  const supported = gl.getExtension('EXT_color_buffer_half_float') !== null
+  const gl = probe.getContext('webgl2', { failIfMajorPerformanceCaveat: true })
+  if (!gl) return { hardware: false, composite: false }
+  const composite =
+    THREE.ColorManagement.workingColorSpace === THREE.LinearSRGBColorSpace &&
+    gl.getExtension('EXT_color_buffer_half_float') !== null
   gl.getExtension('WEBGL_lose_context')?.loseContext()
-  return supported
+  return { hardware: true, composite }
+}
+
+/**
+ * Sample count this context can use for an RGBA16F target, or 0.
+ * A failed allocation would leave the splat pass with an incomplete framebuffer.
+ */
+function halfFloatSampleCount(gl: WebGL2RenderingContext): number {
+  const max = gl.getParameter(gl.MAX_SAMPLES) as number
+  const samples = Math.min(MSAA_SAMPLES, max)
+  if (samples < 2) return 0
+  if (gl.getExtension('EXT_color_buffer_half_float') === null) return 0
+
+  const previousFramebuffer = gl.getParameter(
+    gl.FRAMEBUFFER_BINDING,
+  ) as WebGLFramebuffer | null
+  const previousRenderbuffer = gl.getParameter(
+    gl.RENDERBUFFER_BINDING,
+  ) as WebGLRenderbuffer | null
+  const color = gl.createRenderbuffer()
+  const depth = gl.createRenderbuffer()
+  const framebuffer = gl.createFramebuffer()
+
+  gl.bindRenderbuffer(gl.RENDERBUFFER, color)
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA16F, 4, 4)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.RENDERBUFFER,
+    color,
+  )
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
+  gl.renderbufferStorageMultisample(
+    gl.RENDERBUFFER,
+    samples,
+    gl.DEPTH_COMPONENT16,
+    4,
+    4,
+  )
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    gl.RENDERBUFFER,
+    depth,
+  )
+  const supported =
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+  gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
+  gl.bindRenderbuffer(gl.RENDERBUFFER, previousRenderbuffer)
+  gl.deleteFramebuffer(framebuffer)
+  gl.deleteRenderbuffer(color)
+  gl.deleteRenderbuffer(depth)
+  return supported ? samples : 0
 }
 
 /**
@@ -34,6 +96,7 @@ export function supportsSplatComposite(): boolean {
  */
 export function createSplatFrame(
   renderer: THREE.WebGLRenderer,
+  antialias: boolean,
 ): SplatFrame | null {
   if (THREE.ColorManagement.workingColorSpace !== THREE.LinearSRGBColorSpace) {
     return null
@@ -45,6 +108,9 @@ export function createSplatFrame(
     return null
   }
 
+  const gl = renderer.getContext() as WebGL2RenderingContext
+  const sampleCount = halfFloatSampleCount(gl)
+
   const target = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType,
     format: THREE.RGBAFormat,
@@ -54,6 +120,7 @@ export function createSplatFrame(
     magFilter: THREE.NearestFilter,
     minFilter: THREE.NearestFilter,
     generateMipmaps: false,
+    samples: antialias ? sampleCount : 0,
   })
   target.texture.colorSpace = THREE.LinearSRGBColorSpace
 
@@ -86,17 +153,25 @@ export function createSplatFrame(
   const camera = new THREE.Camera()
 
   return {
-    present(gl, roomScene, roomCamera) {
-      const width = gl.domElement.width
-      const height = gl.domElement.height
+    msaaSupported: sampleCount > 0,
+    setAntialias(enabled: boolean) {
+      const samples = enabled ? sampleCount : 0
+      if (target.samples === samples) return
+      target.samples = samples
+      // The framebuffer is allocated from the current sample count.
+      target.dispose()
+    },
+    present(output, roomScene, roomCamera) {
+      const width = output.domElement.width
+      const height = output.domElement.height
       if (width === 0 || height === 0) return
       if (target.width !== width || target.height !== height) {
         target.setSize(width, height)
       }
-      gl.setRenderTarget(target)
-      gl.render(roomScene, roomCamera)
-      gl.setRenderTarget(null)
-      gl.render(scene, camera)
+      output.setRenderTarget(target)
+      output.render(roomScene, roomCamera)
+      output.setRenderTarget(null)
+      output.render(scene, camera)
     },
     dispose() {
       geometry.dispose()

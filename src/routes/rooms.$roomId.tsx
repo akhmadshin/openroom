@@ -28,9 +28,9 @@ function RoomPage() {
             room={room}
           />
         </div>
-        <h1 className="pointer-events-none relative z-10 p-8 text-4xl font-bold text-white">
-          {room.title}
-        </h1>
+        {/*<h1 className="pointer-events-none relative z-10 p-8 text-4xl font-bold text-white">*/}
+        {/*  {room.title}*/}
+        {/*</h1>*/}
       </div>
     </div>
   )

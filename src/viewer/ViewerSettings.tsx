@@ -10,6 +10,7 @@ export function ViewerSettingsPanel({
   onGoToStart,
   onReset,
   onClose,
+  antialiasAvailable = true,
 }: {
   open: boolean
   settings: ViewerSettings
@@ -18,6 +19,8 @@ export function ViewerSettingsPanel({
   onGoToStart: () => void
   onReset: () => void
   onClose: () => void
+  /** False when this GPU cannot multisample the splat target. */
+  antialiasAvailable?: boolean
 }) {
   useEffect(() => {
     if (!open) return
@@ -118,6 +121,19 @@ export function ViewerSettingsPanel({
             step="1"
             onCommit={(fov) => onChange({ fov })}
           />
+          <label className="flex items-center gap-2 text-sm text-white">
+            <input
+              type="checkbox"
+              className="size-4 accent-white"
+              data-testid="viewer-settings-antialias"
+              checked={antialiasAvailable && settings.antialias}
+              disabled={!antialiasAvailable}
+              onChange={(event) =>
+                onChange({ antialias: event.target.checked })
+              }
+            />
+            Anti-aliasing
+          </label>
         </div>
         <div className="mt-5 flex flex-wrap gap-2">
           <button
