@@ -16,11 +16,18 @@ export type SplatFrame = {
 }
 
 /**
- * One throwaway context for both questions. `failIfMajorPerformanceCaveat`
- * returns null when the browser would use SwiftShader or llvmpipe, and the
- * viewer's own context must not use that flag or the page will not start.
- * Composite is the RGBA16F path. Software renderers skip it: half-float
- * blending is the slow part of a splat frame.
+ * SwiftShader, llvmpipe, softpipe, lavapipe, Microsoft Basic Render, WARP,
+ * GDI Generic. A bare "LLVM" or "Mesa" string is a hardware driver.
+ * `failIfMajorPerformanceCaveat` does not reject SwiftShader, so the renderer
+ * string is what marks a software GPU. The viewer's own context must not use
+ * that flag or the page will not start.
+ */
+const SOFTWARE_GL =
+  /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|\bwarp\b|gdi generic|\bsoftware\b/i
+
+/**
+ * One throwaway context. Composite is the RGBA16F path. Software renderers
+ * skip it: half-float blending is the slow part of a splat frame.
  */
 export function probeViewerGL(): { hardware: boolean; composite: boolean } {
   if (typeof document === 'undefined')
@@ -28,11 +35,21 @@ export function probeViewerGL(): { hardware: boolean; composite: boolean } {
   const probe = document.createElement('canvas')
   const gl = probe.getContext('webgl2', { failIfMajorPerformanceCaveat: true })
   if (!gl) return { hardware: false, composite: false }
+  const hardware = !softwareRenderer(gl)
   const composite =
+    hardware &&
     THREE.ColorManagement.workingColorSpace === THREE.LinearSRGBColorSpace &&
     gl.getExtension('EXT_color_buffer_half_float') !== null
   gl.getExtension('WEBGL_lose_context')?.loseContext()
-  return { hardware: true, composite }
+  return { hardware, composite }
+}
+
+function softwareRenderer(gl: WebGL2RenderingContext): boolean {
+  const info = gl.getExtension('WEBGL_debug_renderer_info')
+  if (!info) return false
+  const renderer = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+  const vendor = String(gl.getParameter(info.UNMASKED_VENDOR_WEBGL))
+  return SOFTWARE_GL.test(`${vendor} ${renderer}`)
 }
 
 /**

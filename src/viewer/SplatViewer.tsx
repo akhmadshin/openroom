@@ -61,6 +61,38 @@ const SOFTWARE_MAX_STD_DEV = Math.sqrt(4)
 const PIXEL_RADIUS_FLOOR = 512
 const HARDWARE_PIXEL_RATIO = 2
 const SOFTWARE_PIXEL_RATIO = 1
+/**
+ * Long side of a software frame while the camera is moving. 240 px still
+ * shows the room; the full window is drawn once the view settles. The side
+ * shrinks when a frame runs long and grows when a frame is quick. It does
+ * not climb back to the window.
+ */
+const MOVE_SIDE_START = 240
+const MOVE_SIDE_MIN = 200
+const MOVE_SIDE_MAX = 320
+const MOVE_SLOW_MS = 200
+const MOVE_FAST_MS = 110
+
+/** Pixel ratio that keeps the long side at `side` without passing the settled ratio. */
+function movingPixelRatio(
+  cssLong: number,
+  side: number,
+  fullRatio: number,
+): number {
+  if (!(cssLong > side) || !(fullRatio > 0)) return fullRatio
+  return Math.min(fullRatio, side / cssLong)
+}
+
+function adaptMoveSide(side: number, frameMs: number, cssLong: number): number {
+  if (frameMs > MOVE_SLOW_MS) {
+    return Math.max(MOVE_SIDE_MIN, Math.floor(side * 0.85))
+  }
+  if (frameMs < MOVE_FAST_MS) {
+    const cap = Math.min(cssLong, MOVE_SIDE_MAX)
+    return Math.min(cap, Math.floor(side * 1.12))
+  }
+  return side
+}
 
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -133,6 +165,9 @@ export function SplatViewer({ room }: { room: Room }) {
     let loadSettled = false
     let splatsShown = false
     let readyAt = 0
+    let softwareRender = false
+    let moveSide = MOVE_SIDE_START
+    let applyBuffer = () => false
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
     let frame: SplatFrame | null = null
@@ -215,7 +250,17 @@ export function SplatViewer({ room }: { room: Room }) {
       if (!Number.isFinite(frameDt) || frameDt < 0) frameDt = 0
       if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
       controlsBinding.update(frameDt)
+      const moving = softwareRender && fly.needsFrame()
+      applyBuffer()
+      const drawStarted = performance.now()
       draw()
+      if (moving) {
+        moveSide = adaptMoveSide(
+          moveSide,
+          performance.now() - drawStarted,
+          Math.max(canvas.clientWidth, canvas.clientHeight),
+        )
+      }
       if (spark && spark.activeSplats > 0) splatsShown = true
       // stop() zeroes frameId if the view unmounted during this tick.
       if (frameId === 0) return
@@ -239,6 +284,7 @@ export function SplatViewer({ room }: { room: Room }) {
     try {
       const { hardware, composite } = probeViewerGL()
       hardwareRef.current = hardware
+      softwareRender = !hardware
       const antialias = hardware && settingsRef.current.antialias
       const maxStdDev = hardware ? MAX_STD_DEV : SOFTWARE_MAX_STD_DEV
       const pixelRatioCap = hardware
@@ -354,14 +400,18 @@ export function SplatViewer({ room }: { room: Room }) {
           })
       }
 
-      const resize = () => {
+      applyBuffer = () => {
         const parent = canvas.parentElement
         const gl = renderer
-        if (!parent || !gl) return
+        if (!parent || !gl) return false
         const width = parent.clientWidth
         const height = parent.clientHeight
-        if (width === 0 || height === 0) return
-        const pixelRatio = Math.min(window.devicePixelRatio, pixelRatioCap)
+        if (width === 0 || height === 0) return false
+        const fullRatio = Math.min(window.devicePixelRatio, pixelRatioCap)
+        const moving = !hardware && fly.needsFrame()
+        const pixelRatio = moving
+          ? movingPixelRatio(Math.max(width, height), moveSide, fullRatio)
+          : fullRatio
         const bufferWidth = Math.floor(width * pixelRatio)
         const bufferHeight = Math.floor(height * pixelRatio)
         if (
@@ -369,7 +419,7 @@ export function SplatViewer({ room }: { room: Room }) {
           gl.domElement.width === bufferWidth &&
           gl.domElement.height === bufferHeight
         ) {
-          return
+          return false
         }
         gl.setPixelRatio(pixelRatio)
         // The bitmap is the canvas's intrinsic size. Without a CSS size it
@@ -385,7 +435,11 @@ export function SplatViewer({ room }: { room: Room }) {
               )
             : PIXEL_RADIUS_FLOOR
         }
-        wake()
+        return true
+      }
+
+      const resize = () => {
+        if (applyBuffer()) wake()
       }
 
       observer = new ResizeObserver(resize)
