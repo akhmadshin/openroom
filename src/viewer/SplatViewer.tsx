@@ -42,9 +42,15 @@ const MAX_FRAME_DT = 0.1
 const MIN_SORT_INTERVAL_MS = 32
 /**
  * A software sort reads every splat depth back to the CPU. At 32 ms that
- * lands on every movement frame once a frame itself takes longer.
+ * lands on every movement frame once a frame itself takes longer. Motion
+ * holds the sort; this interval is the settled software rate.
  */
 const SOFTWARE_SORT_INTERVAL_MS = 250
+/**
+ * While the camera is moving the readback sort stays scheduled here, far
+ * enough that the move itself does not flush every splat depth to the CPU.
+ */
+const SOFTWARE_SORT_HOLD_MS = 60 * 60 * 1000
 /**
  * Spark sorts after the file is ready, and the canvas stays black until
  * that result is drawn. Keep framing until the first splats appear.
@@ -57,7 +63,10 @@ const FIRST_SORT_MS = 8000
 const SPAWN_CLIP_RADIUS = 25
 /** Top of Spark's useful range. The runtime default is sqrt(8). */
 const MAX_STD_DEV = Math.sqrt(9)
-/** Bottom of the range Spark still calls acceptable. Quad area scales with this squared. */
+/**
+ * Bottom of the range Spark still calls acceptable. Quad area scales with
+ * this squared. A settled software frame uses MAX_STD_DEV instead.
+ */
 const SOFTWARE_MAX_STD_DEV = Math.sqrt(4)
 /** Spark's own cap. A smaller framebuffer must not go below it. */
 const PIXEL_RADIUS_FLOOR = 512
@@ -172,6 +181,7 @@ export function SplatViewer({ room }: { room: Room }) {
     let readyAt = 0
     let softwareRender = false
     let moveSide = MOVE_SIDE_START
+    let sortHeld = false
     let applyBuffer = () => false
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
@@ -247,6 +257,34 @@ export function SplatViewer({ room }: { room: Room }) {
       else renderer.render(scene, camera)
     }
 
+    const applySoftwareBudget = (flying: boolean) => {
+      const gl = renderer
+      if (!softwareRender || !spark || !gl) return
+      // The frames before the first picture stay on the small kernel. The
+      // standing view, once splats are up, uses the hardware kernel.
+      const sharp = !flying && splatsShown
+      const stdDev = sharp ? MAX_STD_DEV : SOFTWARE_MAX_STD_DEV
+      spark.maxStdDev = stdDev
+      spark.minPixelRadius = sparkMinPixelRadius(stdDev)
+      // A moving frame keeps Spark's 512 cap. A settled frame may cover the window.
+      spark.maxPixelRadius = sharp
+        ? Math.max(
+            PIXEL_RADIUS_FLOOR,
+            Math.hypot(gl.domElement.width, gl.domElement.height),
+          )
+        : PIXEL_RADIUS_FLOOR
+      // The depth readback is the same size on the small frame as on the full
+      // window, so it waits until the camera settles. The first sort still
+      // runs: the canvas stays black until that order is drawn.
+      const holdSort = flying && splatsShown
+      spark.minSortIntervalMs = holdSort
+        ? SOFTWARE_SORT_HOLD_MS
+        : sortHeld
+          ? 0
+          : SOFTWARE_SORT_INTERVAL_MS
+      sortHeld = holdSort
+    }
+
     const frameStep = (now: number): boolean => {
       if (stopped || !controlsBinding) return false
       let frameDt = (now - lastNow) / 1000
@@ -256,6 +294,7 @@ export function SplatViewer({ room }: { room: Room }) {
       controlsBinding.update(frameDt)
       const flying = fly.needsFrame()
       applyBuffer()
+      applySoftwareBudget(flying)
       const drawStarted = performance.now()
       draw()
       if (softwareRender && flying) {
@@ -265,7 +304,17 @@ export function SplatViewer({ room }: { room: Room }) {
           Math.max(canvas.clientWidth, canvas.clientHeight),
         )
       }
-      if (spark && spark.activeSplats > 0) splatsShown = true
+      if (spark && spark.activeSplats > 0) {
+        // The frame that first shows splats was budgeted before that flag.
+        // Draw the settled kernel once here, before the loop goes idle.
+        if (softwareRender && !splatsShown && !flying) {
+          splatsShown = true
+          applySoftwareBudget(false)
+          draw()
+        } else {
+          splatsShown = true
+        }
+      }
       // stop() zeroes frameId, and clears perfDriven, if the view unmounts during this tick.
       if (frameId === 0 && !perfDriven) return false
       const waitingForSplats =
@@ -453,14 +502,12 @@ export function SplatViewer({ room }: { room: Room }) {
         // draws at that many CSS pixels and spills past the 1440 column.
         gl.setSize(width, height, true)
         // A cap below the framebuffer cuts a large gaussian on a nearby wall.
-        // Software fill cannot afford a full-screen quad, so it keeps Spark's 512.
-        if (spark) {
-          spark.maxPixelRadius = hardware
-            ? Math.max(
-                PIXEL_RADIUS_FLOOR,
-                Math.hypot(gl.domElement.width, gl.domElement.height),
-              )
-            : PIXEL_RADIUS_FLOOR
+        // Software sets this per frame: 512 while moving, the diagonal once settled.
+        if (spark && hardware) {
+          spark.maxPixelRadius = Math.max(
+            PIXEL_RADIUS_FLOOR,
+            Math.hypot(gl.domElement.width, gl.domElement.height),
+          )
         }
         return true
       }
@@ -496,6 +543,7 @@ export function SplatViewer({ room }: { room: Room }) {
         console.warn('r3f-perf did not mount', error)
       }
 
+      applySoftwareBudget(fly.needsFrame())
       draw()
       wake()
 
