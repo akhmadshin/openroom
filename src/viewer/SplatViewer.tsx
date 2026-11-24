@@ -42,15 +42,11 @@ const MAX_FRAME_DT = 0.1
 const MIN_SORT_INTERVAL_MS = 32
 /**
  * A software sort reads every splat depth back to the CPU. At 32 ms that
- * lands on every movement frame once a frame itself takes longer. Motion
- * holds the sort; this interval is the settled software rate.
+ * lands on every movement frame once a frame itself takes longer. Half a
+ * second is the fastest a moving software view re-sorts. The first sort
+ * still runs immediately, because Spark treats a zero last-sort time as due.
  */
-const SOFTWARE_SORT_INTERVAL_MS = 250
-/**
- * While the camera is moving the readback sort stays scheduled here, far
- * enough that the move itself does not flush every splat depth to the CPU.
- */
-const SOFTWARE_SORT_HOLD_MS = 60 * 60 * 1000
+const SOFTWARE_SORT_INTERVAL_MS = 500
 /**
  * Spark sorts after the file is ready, and the canvas stays black until
  * that result is drawn. Keep framing until the first splats appear.
@@ -181,7 +177,6 @@ export function SplatViewer({ room }: { room: Room }) {
     let readyAt = 0
     let softwareRender = false
     let moveSide = MOVE_SIDE_START
-    let sortHeld = false
     let applyBuffer = () => false
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
@@ -273,16 +268,6 @@ export function SplatViewer({ room }: { room: Room }) {
             Math.hypot(gl.domElement.width, gl.domElement.height),
           )
         : PIXEL_RADIUS_FLOOR
-      // The depth readback is the same size on the small frame as on the full
-      // window, so it waits until the camera settles. The first sort still
-      // runs: the canvas stays black until that order is drawn.
-      const holdSort = flying && splatsShown
-      spark.minSortIntervalMs = holdSort
-        ? SOFTWARE_SORT_HOLD_MS
-        : sortHeld
-          ? 0
-          : SOFTWARE_SORT_INTERVAL_MS
-      sortHeld = holdSort
     }
 
     const frameStep = (now: number): boolean => {
