@@ -28,6 +28,8 @@ import {
   settingsFromRoom,
   writeViewerSettings,
 } from './settingsStore'
+import { mountViewerPerf } from './viewerPerf'
+import type { ViewerPerf } from './viewerPerf'
 
 type LoadPhase =
   | { status: 'loading'; loaded: number; total: number | null }
@@ -158,6 +160,9 @@ export function SplatViewer({ room }: { room: Room }) {
 
     let stopped = false
     let frameId = 0
+    let perf: ViewerPerf | undefined
+    let perfReady = false
+    let perfDriven = false
     let progressFrame = 0
     let progressQueued = false
     let progressLoaded = 0
@@ -204,6 +209,8 @@ export function SplatViewer({ room }: { room: Room }) {
 
     const stop = () => {
       stopped = true
+      perf?.dispose()
+      perfDriven = false
       loadSettled = true
       headerAbort.abort()
       if (frameRef.current === frame) frameRef.current = null
@@ -240,21 +247,18 @@ export function SplatViewer({ room }: { room: Room }) {
       else renderer.render(scene, camera)
     }
 
-    const loop = (now: number) => {
-      if (stopped || !controlsBinding) {
-        frameId = 0
-        return
-      }
+    const frameStep = (now: number): boolean => {
+      if (stopped || !controlsBinding) return false
       let frameDt = (now - lastNow) / 1000
       lastNow = now
       if (!Number.isFinite(frameDt) || frameDt < 0) frameDt = 0
       if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
       controlsBinding.update(frameDt)
-      const moving = softwareRender && fly.needsFrame()
+      const flying = fly.needsFrame()
       applyBuffer()
       const drawStarted = performance.now()
       draw()
-      if (moving) {
+      if (softwareRender && flying) {
         moveSide = adaptMoveSide(
           moveSide,
           performance.now() - drawStarted,
@@ -262,20 +266,43 @@ export function SplatViewer({ room }: { room: Room }) {
         )
       }
       if (spark && spark.activeSplats > 0) splatsShown = true
-      // stop() zeroes frameId if the view unmounted during this tick.
-      if (frameId === 0) return
+      // stop() zeroes frameId, and clears perfDriven, if the view unmounts during this tick.
+      if (frameId === 0 && !perfDriven) return false
       const waitingForSplats =
         loadSettled &&
         !splatsShown &&
         readyAt > 0 &&
         now - readyAt < FIRST_SORT_MS
-      if (fly.needsFrame() || waitingForSplats)
-        frameId = requestAnimationFrame(loop)
-      else frameId = 0
+      return flying || waitingForSplats
+    }
+
+    const loop = (now: number) => {
+      if (!frameStep(now) || stopped || frameId === 0) {
+        frameId = 0
+        return
+      }
+      frameId = requestAnimationFrame(loop)
+    }
+
+    const drivePerf = () => {
+      if (!perf || perfDriven) return
+      perfDriven = true
+      lastNow = performance.now()
+      perf.drive((now) => {
+        const again = frameStep(now)
+        if (!again) perfDriven = false
+        return again
+      })
     }
 
     const wake = () => {
-      if (stopped || frameId !== 0) return
+      if (stopped) return
+      // Once r3f-perf is up, draw inside its frame so the counters wrap the splat pass.
+      if (perfReady && perf) {
+        drivePerf()
+        return
+      }
+      if (frameId !== 0) return
       lastNow = performance.now()
       frameId = requestAnimationFrame(loop)
     }
@@ -460,6 +487,14 @@ export function SplatViewer({ room }: { room: Room }) {
         moveStickRef.current,
       )
       controls = controlsBinding
+
+      try {
+        perf = mountViewerPerf(canvas, renderer, () => {
+          perfReady = true
+        })
+      } catch (error) {
+        console.warn('r3f-perf did not mount', error)
+      }
 
       draw()
       wake()
