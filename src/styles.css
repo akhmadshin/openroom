@@ -10,7 +10,7 @@ body,
   min-height: 100%;
 }
 
-/* Viewer routes lock the document to the viewport. Home keeps min-height so it can scroll. */
+/* The room page locks the document to the viewport. */
 html.viewer-route,
 html.viewer-route body,
 html.viewer-route #app {

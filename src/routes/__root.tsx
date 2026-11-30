@@ -1,5 +1,5 @@
 import { lazy, Suspense, useLayoutEffect } from 'react'
-import { Outlet, createRootRoute, useRouterState } from '@tanstack/react-router'
+import { Outlet, createRootRoute } from '@tanstack/react-router'
 
 import '../styles.css'
 
@@ -12,16 +12,12 @@ export const Route = createRootRoute({
 })
 
 function RootComponent() {
-  const viewerRoute = useRouterState({
-    select: (state) => state.location.pathname.startsWith('/rooms/'),
-  })
-
   useLayoutEffect(() => {
-    document.documentElement.classList.toggle('viewer-route', viewerRoute)
+    document.documentElement.classList.add('viewer-route')
     return () => {
       document.documentElement.classList.remove('viewer-route')
     }
-  }, [viewerRoute])
+  }, [])
 
   return (
     <>
