@@ -13,7 +13,7 @@ export type CollisionView = {
   root: THREE.Group
   /** Keep a world position out of these meshes. Y is unchanged. */
   block: (next: THREE.Vector3, previous: THREE.Vector3) => void
-  /** Green wireframe. Off until the page URL has a `debug` query. */
+  /** Green fill and wireframe of the collider. */
   setLinesVisible: (visible: boolean) => void
   dispose: () => void
 }
@@ -25,16 +25,15 @@ export function loadCollisionView(url: string): Promise<CollisionView> {
 
 /**
  * Draw the collider. Each mesh keeps the transform stored on its GLB node.
- * The caller applies the shared room frame to the returned root, the same
- * quaternion and translation as the splat. Empty nodes such as spawn are
- * skipped.
+ * The root stays in that frame. The splat is oriented to match it; this
+ * mesh is not. Empty nodes such as spawn are skipped.
  *
  * A filled depth pass runs after the splats, biased slightly away from the
- * camera, and the wireframe is tested against it. Lines stay on the nearest
- * surface instead of covering the far walls. Splats have already written
- * their color, so the lines do not hide the room. Both passes start hidden.
- * The fly camera still stops against these wire meshes, after the caller
- * has put the room frame on the root.
+ * camera. The translucent fill and the wireframe are tested against it, so
+ * the near surface wins and the lines do not cover the far walls. Splats
+ * have already written their color, so the overlay does not hide the room.
+ * All three passes start hidden. The fly camera still stops against these
+ * wire meshes.
  */
 export function presentCollision(source: THREE.Object3D): CollisionView {
   source.updateMatrixWorld(true)
@@ -55,6 +54,15 @@ export function presentCollision(source: THREE.Object3D): CollisionView {
     polygonOffset: true,
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 4,
+  })
+  const fillMaterial = new THREE.MeshBasicMaterial({
+    color: 0x00ff00,
+    transparent: true,
+    opacity: 0.22,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: true,
+    toneMapped: false,
   })
   const wireMaterial = new THREE.MeshBasicMaterial({
     color: 0x00ff00,
@@ -80,13 +88,16 @@ export function presentCollision(source: THREE.Object3D): CollisionView {
     collectMaterials(sourceMesh.material, seenMaterials)
     const world = sourceMesh.matrixWorld.clone()
     const depthMesh = new THREE.Mesh(sourceMesh.geometry, depthMaterial)
+    const fillMesh = new THREE.Mesh(sourceMesh.geometry, fillMaterial)
     const wireMesh = new THREE.Mesh(sourceMesh.geometry, wireMaterial)
     depthMesh.name = `${sourceMesh.name} depth`
+    fillMesh.name = `${sourceMesh.name} fill`
     wireMesh.name = sourceMesh.name
     depthMesh.renderOrder = 0
-    wireMesh.renderOrder = 1
+    fillMesh.renderOrder = 1
+    wireMesh.renderOrder = 2
     wires.push(wireMesh)
-    for (const mesh of [depthMesh, wireMesh]) {
+    for (const mesh of [depthMesh, fillMesh, wireMesh]) {
       mesh.visible = false
       drawings.push(mesh)
       root.add(mesh)
@@ -112,6 +123,7 @@ export function presentCollision(source: THREE.Object3D): CollisionView {
       root.removeFromParent()
       for (const geometry of new Set(geometries)) geometry.dispose()
       depthMaterial.dispose()
+      fillMaterial.dispose()
       wireMaterial.dispose()
     },
   }

@@ -17,22 +17,21 @@ export type SpawnPose = {
  * Authoring: files are meters, Y-up, and share an origin. Place spawn on the
  * floor, not at eye height.
  *
- * collision is optional. When it is set, the GLB is the collider and contains
- * an object named spawn. The only rotation and translation applied to it are
- * the shared room frame below. Omit collision to walk with nothing in the
- * way. The catalog spawn is then the feet and the look. A Blender Camera
- * exported under the name spawn already looks down -Z.
+ * collision is optional. When it is set, the GLB is the collider. It stays
+ * in its own frame: Y up, floor at the spawn. Omit collision to fly with
+ * nothing in the way. The catalog spawn is the feet and the look. A Blender
+ * Camera exported under the name spawn already looks down -Z.
  *
- * splatQuaternion, when present, is the shared room frame. It is applied to
- * the splat and to the collision mesh. Omit it for identity. Do not invent
- * the OpenCV-to-glTF correction.
+ * splatQuaternion, when present, orients the splat into that room frame.
+ * It is not applied to the collision mesh. Omit it for identity.
  *
- * splatPosition, when present, is that same frame's translation. Together
- * with splatQuaternion [1, 0, 0, 0] it turns both files 180° about the
- * horizontal axis (y = position.y / 2, z = position.z / 2). The GLB's own
- * node transforms are kept. The viewer stops the fly camera against those
- * meshes. It draws them as a green wireframe in that frame only when the
- * page URL has a debug search parameter (`?debug`).
+ * splatPosition, when present, is the translation after that rotation.
+ * [1, 0, 0, 0] with [0, 0.6, 0] turns the splat 180° about X through
+ * y = 0.3. This export's floor plane sits at y = 0.6 with the room below
+ * it; the turn lands that plane on y = 0 and puts the room above. Z flips
+ * and X does not. The viewer stops the fly camera against the collision
+ * meshes. The Collision button draws them as a green translucent fill
+ * and wireframe.
  */
 export type Room = {
   id: string

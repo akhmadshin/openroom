@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useRouterState } from '@tanstack/react-router'
 import * as THREE from 'three'
 import { fromHalf, SparkRenderer, SplatMesh } from '@sparkjsdev/spark'
 
@@ -125,7 +124,8 @@ export function SplatViewer({ room }: { room: Room }) {
   const collisionViewRef = useRef<CollisionView | null>(null)
   const moveStickRef = useRef<HTMLDivElement>(null)
   const coarsePointer = useCoarsePointer()
-  const showLines = useDebugQuery()
+  const [showCollision, setShowCollision] = useState(true)
+  const showLines = showCollision
   const showLinesRef = useRef(showLines)
   showLinesRef.current = showLines
   const quaternion = room.splatQuaternion
@@ -449,7 +449,6 @@ export function SplatViewer({ room }: { room: Room }) {
             collision = view
             collisionViewRef.current = view
             view.setLinesVisible(showLinesRef.current)
-            applyRoomFrame(view.root, splatQuaternion, splatPosition)
             scene.add(view.root)
             fly.setWallBlock(view.block)
             setCollisionReady(true)
@@ -733,14 +732,31 @@ export function SplatViewer({ room }: { room: Room }) {
           {collisionNote}
         </p>
       ) : null}
-      <button
-        type="button"
-        data-testid="viewer-settings-open"
-        className="absolute top-4 right-4 z-20 rounded bg-black/50 px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-black/70"
-        onClick={() => setSettingsOpen(true)}
-      >
-        Settings
-      </button>
+      <div className="absolute top-4 right-4 z-20 flex gap-2">
+        {room.collision ? (
+          <button
+            type="button"
+            data-testid="viewer-collision-toggle"
+            aria-pressed={showLines}
+            className={`rounded px-3 py-1.5 text-sm text-white ring-1 hover:bg-black/70 ${
+              showLines
+                ? 'bg-green-700/80 ring-green-300'
+                : 'bg-black/50 ring-white/20'
+            }`}
+            onClick={() => setShowCollision((shown) => !shown)}
+          >
+            Collision
+          </button>
+        ) : null}
+        <button
+          type="button"
+          data-testid="viewer-settings-open"
+          className="rounded bg-black/50 px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-black/70"
+          onClick={() => setSettingsOpen(true)}
+        >
+          Settings
+        </button>
+      </div>
       <ViewerSettingsPanel
         open={settingsOpen}
         settings={settings}
@@ -850,15 +866,6 @@ function useCoarsePointer() {
     return () => media.removeEventListener('change', onChange)
   }, [])
   return coarse
-}
-
-/** True when the URL search string contains a `debug` parameter, including `?debug`. */
-function useDebugQuery(): boolean {
-  const searchStr = useRouterState({
-    select: (state) => state.location.searchStr,
-  })
-  const query = searchStr.startsWith('?') ? searchStr.slice(1) : searchStr
-  return new URLSearchParams(query).has('debug')
 }
 
 function errorText(error: unknown, fallback: string): string {

@@ -3,11 +3,10 @@ import type * as THREE from 'three'
 import type { SplatPosition, SplatQuaternion } from '../rooms/types'
 
 /**
- * The catalog frame shared by the splat and the collision mesh. Both files
- * are exported in one orientation. [1, 0, 0, 0] plus a translation turns
- * that orientation 180° about X, through the point (0, position.y / 2,
- * position.z / 2): Y flips and Z flips. Apply it to both objects or they
- * separate.
+ * Orient the splat into the room frame. The collision mesh is already in
+ * that frame and does not get this turn. [1, 0, 0, 0] plus a translation
+ * turns the splat 180° about X, through the point (0, position.y / 2,
+ * position.z / 2): Y flips and Z flips.
  */
 export function applyRoomFrame(
   object: THREE.Object3D,
