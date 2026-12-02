@@ -7,7 +7,6 @@ import viteReact from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 const config = defineConfig({
-  base: process.env.GITHUB_PAGES === 'true' ? '/openroom/' : '/',
   resolve: { tsconfigPaths: true },
   plugins: [
     devtools(),
