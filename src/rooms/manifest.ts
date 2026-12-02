@@ -1,7 +1,13 @@
 import type { Room, SpawnPose, SplatPosition, SplatQuaternion } from './types'
 import { DEFAULT_EYE_HEIGHT, DEFAULT_WALK_SPEED } from './types'
 
-export const ROOM_MANIFEST_URL = '/rooms/index.json'
+/** Prefix a site-root path when the app is published under a subpath. */
+export function publicUrl(path: string): string {
+  if (!path.startsWith('/') || path.startsWith('//')) return path
+  return `${import.meta.env.BASE_URL}${path.slice(1)}`
+}
+
+export const ROOM_MANIFEST_URL = publicUrl('/rooms/index.json')
 
 const SLUG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
 
@@ -60,8 +66,9 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
   seen.add(id)
 
   const title = readString(entry, 'title', index)
-  const splat = readAssetUrl(entry, 'splat', index, '.spz')
-  const collision = readOptionalAssetUrl(entry, 'collision', index, '.glb')
+  const splat = publicUrl(readAssetUrl(entry, 'splat', index, '.spz'))
+  const collisionPath = readOptionalAssetUrl(entry, 'collision', index, '.glb')
+  const collision = collisionPath ? publicUrl(collisionPath) : undefined
   const eyeHeight = readOptionalNumber(
     entry,
     'eyeHeight',
