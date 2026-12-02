@@ -535,12 +535,14 @@ export function SplatViewer({ room }: { room: Room }) {
       )
       controls = controlsBinding
 
-      try {
-        perf = mountViewerPerf(canvas, renderer, () => {
-          perfReady = true
-        })
-      } catch (error) {
-        console.warn('r3f-perf did not mount', error)
+      if (debug) {
+        try {
+          perf = mountViewerPerf(canvas, renderer, () => {
+            perfReady = true
+          })
+        } catch (error) {
+          console.warn('r3f-perf did not mount', error)
+        }
       }
 
       applySoftwareBudget(fly.needsFrame())
@@ -603,6 +605,7 @@ export function SplatViewer({ room }: { room: Room }) {
     spawnQw,
     collisionUrl,
     glEpoch,
+    debug,
   ])
 
   useEffect(() => {
