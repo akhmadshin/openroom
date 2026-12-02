@@ -5,10 +5,11 @@
       "title": "Room",
       "splat": "/rooms/room/model.spz",
       "collision": "/rooms/room/collision.glb",
-      "eyeHeight": 1.6,
+      "eyeHeight": 1.55,
       "walkSpeed": 1.4,
       "splatQuaternion": [1, 0, 0, 0],
       "splatPosition": [0, 0.6, 0],
+      "collisionPosition": [-0.1, 0, 0],
       "spawn": {
         "position": [0.9, 0, 0.4],
         "quaternion": [0, 0, 0, 1]

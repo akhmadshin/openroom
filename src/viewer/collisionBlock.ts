@@ -1,6 +1,5 @@
 import * as THREE from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
-import type { HitPointInfo } from 'three-mesh-bvh'
 
 /** Meters. A person-sized gap; the old walk capsule used the same radius. */
 const RADIUS = 0.3
@@ -13,16 +12,19 @@ const STEP = 0.12
  * the feet, so a flat floor is outside the radius.
  */
 const BELOW_EYE = [0, 0.55, 1.1]
+/**
+ * World height of a lip the body can cross. The balcony threshold is a
+ * shell of triangles that top out near 0.65 m; a triangle that stays under
+ * this is a step, not a wall. Taller faces still stop the camera.
+ */
+const STEP_TOP = 0.7
 
 const _local = new THREE.Vector3()
+const _closest = new THREE.Vector3()
+const _scratch = new THREE.Vector3()
 const _hitPoint = new THREE.Vector3()
 const _inverse = new THREE.Matrix4()
 const _world = new THREE.Matrix4()
-const _hit: HitPointInfo = {
-  point: new THREE.Vector3(),
-  distance: 0,
-  faceIndex: 0,
-}
 
 type Hull = {
   mesh: THREE.Mesh
@@ -131,8 +133,24 @@ function closest(
   _world.copy(hull.mesh.matrixWorld)
   _inverse.copy(_world).invert()
   _local.set(x, y, z).applyMatrix4(_inverse)
-  const found = hull.bvh.closestPointToPoint(_local, _hit, 0, RADIUS)
-  if (!found) return null
-  _hitPoint.copy(found.point).applyMatrix4(_world)
+  let best = RADIUS
+  let hit = false
+  hull.bvh.shapecast({
+    intersectsBounds: (box) => box.distanceToPoint(_local) <= best,
+    intersectsTriangle: (tri) => {
+      // A lip whose highest vertex is below STEP_TOP is a threshold.
+      const top = Math.max(tri.a.y, tri.b.y, tri.c.y)
+      if (top < STEP_TOP) return
+      tri.closestPointToPoint(_local, _scratch)
+      const dist = _local.distanceTo(_scratch)
+      if (dist < best) {
+        best = dist
+        _closest.copy(_scratch)
+        hit = true
+      }
+    },
+  })
+  if (!hit) return null
+  _hitPoint.copy(_closest).applyMatrix4(_world)
   return { x: _hitPoint.x, y: _hitPoint.y, z: _hitPoint.z }
 }

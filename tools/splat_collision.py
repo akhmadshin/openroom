@@ -5,8 +5,9 @@ cover the same wall are emitted as one flat sheet. A doorway stays a hole:
 nothing is stretched across a gap the scan does not support, and a short
 fragment cannot extend a long wall. A diagonal wall is one sheet, not a
 staircase of cells. A passage the body almost fits is opened by removing
-the short fragment that pinches it, and only when that does not open the
-exterior.
+the short fragment that pinches it. Several short fragments in one doorway
+go together. A change that opens the exterior is rejected. A header above
+the eye is not a wall, matching the viewer.
 
 The mesh is the surface itself. This viewer inflates a 0.3 m body around
 it; do not thicken the mesh as well. Faces are vertical. A lip whose top
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import heapq
 import io
 import json
 import struct
@@ -1465,6 +1467,228 @@ def open_pockets(
     return [tuple(seg) for seg in current], changed
 
 
+def viewer_distance(points: np.ndarray, segments) -> np.ndarray:
+    """Distance of contacts the fly camera would push against.
+
+    The camera ignores a contact that is more vertical than horizontal,
+    so a header above the eye and a lip under the knee do not count.
+    """
+    best = np.full(len(points), np.inf, dtype=np.float64)
+    px = points[:, 0]
+    py = points[:, 1]
+    pz = points[:, 2]
+    for x0, z0, x1, z1, y0, y1 in segments:
+        if y1 < 0.70:
+            continue
+        dx = x1 - x0
+        dz = z1 - z0
+        length2 = dx * dx + dz * dz
+        if length2 < 1e-12:
+            continue
+        t = ((px - x0) * dx + (pz - z0) * dz) / length2
+        np.clip(t, 0.0, 1.0, out=t)
+        cx = x0 + t * dx
+        cz = z0 + t * dz
+        cy = np.clip(py, y0, y1)
+        hx = px - cx
+        hy = py - cy
+        hz = pz - cz
+        dist = np.sqrt(hx * hx + hy * hy + hz * hz)
+        counts = (dist > 1e-8) & (hx * hx + hz * hz >= hy * hy)
+        best = np.minimum(best, np.where(counts, dist, np.inf))
+    return best
+
+
+def _viewer_grid(segments, floor_y: float, step: float):
+    if not segments:
+        return None
+    xs = [seg[0] for seg in segments] + [seg[2] for seg in segments]
+    zs = [seg[1] for seg in segments] + [seg[3] for seg in segments]
+    gx = np.arange(min(xs) - step, max(xs) + step, step)
+    gz = np.arange(min(zs) - step, max(zs) + step, step)
+    if len(gx) < 2 or len(gz) < 2 or len(gx) > 500 or len(gz) > 500:
+        return None
+    xx, zz = np.meshgrid(gx, gz, indexing="ij")
+    dist = None
+    for height in (1.6, 1.05, 0.5):
+        samples = np.stack(
+            [xx.ravel(), np.full(xx.size, floor_y + height), zz.ravel()],
+            axis=1,
+        )
+        layer = viewer_distance(samples, segments).reshape(xx.shape)
+        dist = layer if dist is None else np.minimum(dist, layer)
+    return gx, gz, dist
+
+
+def _widest_path(dist: np.ndarray, start: tuple[int, int], goal: tuple[int, int]):
+    width = np.full(dist.shape, -1.0)
+    width[start] = dist[start]
+    parent = {start: None}
+    heap = [(-float(dist[start]), start)]
+    found = False
+    while heap:
+        opened, cell = heapq.heappop(heap)
+        opened = -opened
+        i, j = cell
+        if opened < width[i, j] - 1e-6:
+            continue
+        if cell == goal:
+            found = True
+            break
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ni, nj = i + di, j + dj
+            if ni < 0 or nj < 0 or ni >= dist.shape[0] or nj >= dist.shape[1]:
+                continue
+            nxt = min(opened, float(dist[ni, nj]))
+            if nxt > width[ni, nj]:
+                width[ni, nj] = nxt
+                parent[(ni, nj)] = cell
+                heap.append((-nxt, (ni, nj)))
+    if not found:
+        return None, []
+    cells = []
+    cursor = goal
+    while cursor is not None:
+        cells.append(cursor)
+        cursor = parent[cursor]
+    return float(width[goal]), cells
+
+
+def _path_gain(trial, spawn, floor_y, step, radius, cx, cz, width):
+    grid = _viewer_grid(trial, floor_y, step)
+    if grid is None:
+        return None
+    gx, gz, dist = grid
+    spawn_ij = (
+        int(np.clip(round((spawn[0] - float(gx[0])) / step), 0, len(gx) - 1)),
+        int(np.clip(round((spawn[1] - float(gz[0])) / step), 0, len(gz) - 1)),
+    )
+    tight = _flood_mask(dist < radius, spawn_ij)
+    if _on_border(tight):
+        return None
+    goal = (
+        int(np.clip(round((cx - float(gx[0])) / step), 0, len(gx) - 1)),
+        int(np.clip(round((cz - float(gz[0])) / step), 0, len(gz) - 1)),
+    )
+    new_width, _cells = _widest_path(dist, spawn_ij, goal)
+    if new_width is None or new_width < width + 0.02:
+        return None
+    return new_width
+
+
+def clear_door_crumbs(
+    segments,
+    spawn: tuple[float, float],
+    floor_y: float,
+    radius: float = 0.32,
+    enter: float = 0.18,
+    limit: int = 8,
+):
+    """Remove short sheets that stand in a doorway the body can use.
+
+    A room the body can reach only by squeezing past a fragment is the
+    target. Every short sheet in that pinch goes at once. A long jamb is
+    left in place. Anything that opens the exterior is discarded.
+    """
+    current = [list(seg) for seg in segments]
+    removed = 0
+    skipped: list[tuple[float, float]] = []
+    step = 0.08
+    for _ in range(limit):
+        grid = _viewer_grid(current, floor_y, step)
+        if grid is None:
+            break
+        gx, gz, dist = grid
+        spawn_ij = (
+            int(np.clip(round((spawn[0] - float(gx[0])) / step), 0, len(gx) - 1)),
+            int(np.clip(round((spawn[1] - float(gz[0])) / step), 0, len(gz) - 1)),
+        )
+        tight = _flood_mask(dist < radius, spawn_ij)
+        if _on_border(tight):
+            break
+        loose = _flood_mask(dist < enter, spawn_ij)
+        outside = loose & ~tight
+        deep = outside & ~ndimage.binary_dilation(tight, iterations=3)
+        deep[0, :] = False
+        deep[-1, :] = False
+        deep[:, 0] = False
+        deep[:, -1] = False
+        labels, nlabels = ndimage.label(deep)
+        if nlabels == 0:
+            break
+        sizes = np.bincount(labels.ravel())
+        sizes[0] = 0
+        room = None
+        center = None
+        for lab in np.argsort(-sizes):
+            if int(sizes[lab]) < 20:
+                break
+            ii, jj = np.nonzero(labels == lab)
+            cx = float(np.mean(gx[ii]))
+            cz = float(np.mean(gz[jj]))
+            if any(np.hypot(cx - sx, cz - sz) < 0.8 for sx, sz in skipped):
+                continue
+            room = (ii, jj)
+            center = (cx, cz)
+            break
+        if room is None or center is None:
+            break
+        ii, jj = room
+        cx, cz = center
+        nearest = int(np.argmin((gx[ii] - cx) ** 2 + (gz[jj] - cz) ** 2))
+        goal = (int(ii[nearest]), int(jj[nearest]))
+        width, cells = _widest_path(dist, spawn_ij, goal)
+        if width is None:
+            skipped.append(center)
+            continue
+        pinch = [cell for cell in cells if float(dist[cell]) <= width + 0.04]
+        if not pinch:
+            skipped.append(center)
+            continue
+        samples = [(float(gx[i]), float(gz[j])) for i, j in pinch]
+        probe = np.array(
+            [[px, floor_y + height, pz] for px, pz in samples for height in (0.5, 1.05, 1.6)],
+            dtype=np.float64,
+        )
+        ranked = []
+        for index, seg in enumerate(current):
+            gap = float(viewer_distance(probe, [tuple(seg)]).min())
+            length = float(np.hypot(seg[2] - seg[0], seg[3] - seg[1]))
+            ranked.append((gap, index, length))
+        ranked.sort()
+        crumbs = [
+            index
+            for gap, index, length in ranked
+            if length <= 0.40 and gap <= max(width + 0.10, 0.36)
+        ]
+        accepted = False
+        if crumbs:
+            trial = [seg for index, seg in enumerate(current) if index not in set(crumbs)]
+            gained = _path_gain(trial, spawn, floor_y, step, radius, cx, cz, width)
+            if gained is not None:
+                current = trial
+                removed += len(crumbs)
+                accepted = True
+        if accepted:
+            continue
+        for gap, index, length in ranked[:6]:
+            if gap > radius + 0.05:
+                break
+            if length > 0.50:
+                continue
+            trial = current[:index] + current[index + 1 :]
+            gained = _path_gain(trial, spawn, floor_y, step, radius, cx, cz, width)
+            if gained is None:
+                continue
+            current = trial
+            removed += 1
+            accepted = True
+            break
+        if not accepted:
+            skipped.append(center)
+    return [tuple(seg) for seg in current], removed
+
+
 def build(points: np.ndarray, opacity: np.ndarray | None, options: Options) -> Result:
     points, opacity, clipped = clip_outliers(points, opacity)
     points, opacity, opacity_note = filter_opacity(points, opacity, options.min_opacity)
@@ -1650,6 +1874,27 @@ def run_self_test() -> None:
         raise CollisionError(f"patchy wall stayed a comb: {band_len}")
     if result.stats["tris"] > 48:
         raise CollisionError(f"synthetic room has {result.stats['tris']} tris")
+
+    def sheet(x0, z0, x1, z1):
+        return (x0, z0, x1, z1, 0.2, 2.5)
+
+    # A 1 m door with a short sheet in the middle. The body fits the door
+    # and does not fit past the sheet. The sheet goes, the room stays shut.
+    boxed = [
+        sheet(0, 0, 4, 0),
+        sheet(0, 3, 4, 3),
+        sheet(0, 0, 0, 3),
+        sheet(4, 0, 4, 3),
+        sheet(2, 0, 2, 1.0),
+        sheet(2, 2.0, 2, 3),
+        sheet(2, 1.42, 2, 1.58),
+    ]
+    cleared, dropped = clear_door_crumbs(boxed, (1.0, 1.5), 0.0)
+    if dropped < 1 or len(cleared) != len(boxed) - 1:
+        raise CollisionError(f"door crumb stayed, dropped {dropped}")
+    door = segment_distance(np.array([[2.0, 1.05, 1.5]]), cleared)[0]
+    if door < 0.4:
+        raise CollisionError(f"cleared door still blocked, clearance {door:.3f}")
     print("self-test ok", json.dumps(result.stats), flush=True)
 
 
@@ -1730,7 +1975,13 @@ def main(argv: list[str]) -> int:
             result.floor_y,
             radius=args.body,
         )
-        removed += relieved
+        opened, crumbs = clear_door_crumbs(
+            opened,
+            mesh_spawn,
+            result.floor_y,
+            radius=args.body,
+        )
+        removed += relieved + crumbs
         result.segments = opened
         result.vertices, result.indices = segments_to_mesh(opened)
         lengths = [

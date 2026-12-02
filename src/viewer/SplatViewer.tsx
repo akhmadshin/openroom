@@ -100,10 +100,15 @@ function adaptMoveSide(side: number, frameMs: number, cssLong: number): number {
   return side
 }
 
+function pageHasDebugQuery() {
+  return new URLSearchParams(window.location.search).has('debug')
+}
+
 export function SplatViewer({ room }: { room: Room }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const flyRef = useRef<FlyCamera | null>(null)
   const wakeRef = useRef<(() => void) | null>(null)
+  const [debug] = useState(pageHasDebugQuery)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const closeSettings = useCallback(() => setSettingsOpen(false), [])
   const [settings, setSettings] = useState(() => loadViewerSettings(room))
@@ -124,7 +129,7 @@ export function SplatViewer({ room }: { room: Room }) {
   const collisionViewRef = useRef<CollisionView | null>(null)
   const moveStickRef = useRef<HTMLDivElement>(null)
   const coarsePointer = useCoarsePointer()
-  const [showCollision, setShowCollision] = useState(true)
+  const [showCollision, setShowCollision] = useState(debug)
   const showLines = showCollision
   const showLinesRef = useRef(showLines)
   showLinesRef.current = showLines
@@ -137,6 +142,10 @@ export function SplatViewer({ room }: { room: Room }) {
   const px = catalogPosition?.[0]
   const py = catalogPosition?.[1]
   const pz = catalogPosition?.[2]
+  const collisionShift = room.collisionPosition
+  const collisionX = collisionShift?.[0]
+  const collisionY = collisionShift?.[1]
+  const collisionZ = collisionShift?.[2]
   const spawn = room.spawn
   const spawnX = spawn?.position[0]
   const spawnY = spawn?.position[1]
@@ -449,6 +458,13 @@ export function SplatViewer({ room }: { room: Room }) {
             collision = view
             collisionViewRef.current = view
             view.setLinesVisible(showLinesRef.current)
+            if (
+              collisionX !== undefined &&
+              collisionY !== undefined &&
+              collisionZ !== undefined
+            ) {
+              view.root.position.set(collisionX, collisionY, collisionZ)
+            }
             scene.add(view.root)
             fly.setWallBlock(view.block)
             setCollisionReady(true)
@@ -575,6 +591,9 @@ export function SplatViewer({ room }: { room: Room }) {
     px,
     py,
     pz,
+    collisionX,
+    collisionY,
+    collisionZ,
     spawnX,
     spawnY,
     spawnZ,
@@ -732,31 +751,33 @@ export function SplatViewer({ room }: { room: Room }) {
           {collisionNote}
         </p>
       ) : null}
-      <div className="absolute top-4 right-4 z-20 flex gap-2">
-        {room.collision ? (
+      {debug ? (
+        <div className="absolute top-4 right-4 z-20 flex gap-2">
+          {room.collision ? (
+            <button
+              type="button"
+              data-testid="viewer-collision-toggle"
+              aria-pressed={showLines}
+              className={`rounded px-3 py-1.5 text-sm text-white ring-1 hover:bg-black/70 ${
+                showLines
+                  ? 'bg-green-700/80 ring-green-300'
+                  : 'bg-black/50 ring-white/20'
+              }`}
+              onClick={() => setShowCollision((shown) => !shown)}
+            >
+              Collision
+            </button>
+          ) : null}
           <button
             type="button"
-            data-testid="viewer-collision-toggle"
-            aria-pressed={showLines}
-            className={`rounded px-3 py-1.5 text-sm text-white ring-1 hover:bg-black/70 ${
-              showLines
-                ? 'bg-green-700/80 ring-green-300'
-                : 'bg-black/50 ring-white/20'
-            }`}
-            onClick={() => setShowCollision((shown) => !shown)}
+            data-testid="viewer-settings-open"
+            className="rounded bg-black/50 px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-black/70"
+            onClick={() => setSettingsOpen(true)}
           >
-            Collision
+            Settings
           </button>
-        ) : null}
-        <button
-          type="button"
-          data-testid="viewer-settings-open"
-          className="rounded bg-black/50 px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-black/70"
-          onClick={() => setSettingsOpen(true)}
-        >
-          Settings
-        </button>
-      </div>
+        </div>
+      ) : null}
       <ViewerSettingsPanel
         open={settingsOpen}
         settings={settings}

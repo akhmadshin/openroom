@@ -9,7 +9,7 @@ import * as THREE from 'three'
  * mesh, setWallBlock stops that horizontal move against it.
  */
 /** Longer-side field of view in degrees. Three.js `camera.fov` is the derived vertical value. */
-export const FLY_FOV = 115
+export const FLY_FOV = 100
 
 /**
  * Vertical degrees for a longer-side field of view.

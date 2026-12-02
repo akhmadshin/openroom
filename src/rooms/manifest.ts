@@ -75,7 +75,8 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
     DEFAULT_WALK_SPEED,
   )
   const splatQuaternion = readQuaternion(entry, index)
-  const splatPosition = readPosition(entry, index)
+  const splatPosition = readPosition(entry, index, 'splatPosition')
+  const collisionPosition = readPosition(entry, index, 'collisionPosition')
   const spawn = readSpawn(entry, index)
 
   const room: Room = { id, title, splat, eyeHeight, walkSpeed }
@@ -87,6 +88,9 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
   }
   if (splatPosition) {
     room.splatPosition = splatPosition
+  }
+  if (collisionPosition) {
+    room.collisionPosition = collisionPosition
   }
   if (spawn) {
     room.spawn = spawn
@@ -257,18 +261,16 @@ function isFiniteNumber(value: unknown): value is number {
 function readPosition(
   room: Record<string, unknown>,
   index: number,
+  field: 'splatPosition' | 'collisionPosition',
 ): SplatPosition | undefined {
-  if (
-    !Object.hasOwn(room, 'splatPosition') ||
-    room.splatPosition === undefined
-  ) {
+  if (!Object.hasOwn(room, field) || room[field] === undefined) {
     return undefined
   }
 
-  const value = room.splatPosition
+  const value = room[field]
   if (!Array.isArray(value) || value.length !== 3) {
     throw new Error(
-      `rooms[${index}].splatPosition must be an [x, y, z] array of finite numbers`,
+      `rooms[${index}].${field} must be an [x, y, z] array of finite numbers`,
     )
   }
 
@@ -282,7 +284,7 @@ function readPosition(
     !Number.isFinite(z)
   ) {
     throw new Error(
-      `rooms[${index}].splatPosition must be an [x, y, z] array of finite numbers`,
+      `rooms[${index}].${field} must be an [x, y, z] array of finite numbers`,
     )
   }
 

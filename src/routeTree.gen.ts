@@ -10,33 +10,43 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as MyHomeApartmentRoom404RouteImport } from './routes/my-home-apartment/room-404'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MyHomeApartmentRoom404Route = MyHomeApartmentRoom404RouteImport.update({
+  id: '/my-home-apartment/room-404',
+  path: '/my-home-apartment/room-404',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/my-home-apartment/room-404': typeof MyHomeApartmentRoom404Route
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/my-home-apartment/room-404': typeof MyHomeApartmentRoom404Route
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/my-home-apartment/room-404': typeof MyHomeApartmentRoom404Route
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths: '/' | '/my-home-apartment/room-404'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to: '/' | '/my-home-apartment/room-404'
+  id: '__root__' | '/' | '/my-home-apartment/room-404'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  MyHomeApartmentRoom404Route: typeof MyHomeApartmentRoom404Route
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +58,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/my-home-apartment/room-404': {
+      id: '/my-home-apartment/room-404'
+      path: '/my-home-apartment/room-404'
+      fullPath: '/my-home-apartment/room-404'
+      preLoaderRoute: typeof MyHomeApartmentRoom404RouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  MyHomeApartmentRoom404Route: MyHomeApartmentRoom404Route,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

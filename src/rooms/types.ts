@@ -1,7 +1,7 @@
 /** [x, y, z, w]. [1, 0, 0, 0] is a 180° rotation about X. */
 export type SplatQuaternion = [number, number, number, number]
 
-/** [x, y, z] meters. Translation of the splat and the collision mesh. */
+/** [x, y, z] meters. */
 export type SplatPosition = [number, number, number]
 
 /**
@@ -25,6 +25,9 @@ export type SpawnPose = {
  * splatQuaternion, when present, orients the splat into that room frame.
  * It is not applied to the collision mesh. Omit it for identity.
  *
+ * collisionPosition, when present, slides the collision mesh in that same
+ * frame. It does not move the splat or the spawn. Omit it for no slide.
+ *
  * splatPosition, when present, is the translation after that rotation.
  * [1, 0, 0, 0] with [0, 0.6, 0] turns the splat 180° about X through
  * y = 0.3. This export's floor plane sits at y = 0.6 with the room below
@@ -42,8 +45,9 @@ export type Room = {
   walkSpeed: number
   splatQuaternion?: SplatQuaternion
   splatPosition?: SplatPosition
+  collisionPosition?: SplatPosition
   spawn?: SpawnPose
 }
 
-export const DEFAULT_EYE_HEIGHT = 1.6
+export const DEFAULT_EYE_HEIGHT = 1.55
 export const DEFAULT_WALK_SPEED = 1.4
