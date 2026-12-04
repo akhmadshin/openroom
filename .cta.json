@@ -1,6 +1,6 @@
 {
   "bundler": "vite",
-  "projectName": "openroom",
+  "projectName": "RoomTour3d",
   "mode": "file-router",
   "typescript": true,
   "packageManager": "pnpm",

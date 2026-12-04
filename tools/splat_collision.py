@@ -16,7 +16,7 @@ lip as a step.
 
 The mesh is written in the frame the viewer walks in. If the viewer turns
 the splat and does not turn the collision, pass that same turn here.
-``--frame openroom`` is the catalog turn: 180 degrees about X, then
+``--frame RoomTour3d`` is the catalog turn: 180 degrees about X, then
 translate by (0, 0.6, 0), i.e. (x, y, z) -> (x, 0.6 - y, -z). A catalog
 slide such as collisionPosition is not written into the file. Measure it
 with ``--probe-shift``.
@@ -25,7 +25,7 @@ Examples:
   python tools/splat_collision.py scene.spz -o collision.glb
   python tools/splat_collision.py scene.ply -o collision.glb --up z
   python tools/splat_collision.py public/rooms/room/model.spz ^
-      -o public/rooms/room/collision.glb --frame openroom ^
+      -o public/rooms/room/collision.glb --frame RoomTour3d ^
       --spawn 0.9,0.4 --probe-shift -0.1,0,0 ^
       --probe 0.9,0.4 --probe -1.65,-0.75 --probe -2.06,1.08
 """
@@ -115,7 +115,7 @@ def convert_up(points: np.ndarray, up: str) -> np.ndarray:
 def apply_preset(points: np.ndarray, frame: str) -> np.ndarray:
     if frame == "identity":
         return points
-    if frame != "openroom":
+    if frame != "RoomTour3d":
         raise CollisionError(f"unsupported frame {frame}")
     # Catalog splatQuaternion [1, 0, 0, 0] and splatPosition [0, 0.6, 0].
     # World = R * p + t, with R a 180 degree turn about X.
@@ -1770,9 +1770,9 @@ def build(points: np.ndarray, opacity: np.ndarray | None, options: Options) -> R
 
 
 def run_self_test() -> None:
-    turned = apply_preset(np.array([[1.0, 0.6, 2.0]]), "openroom")
+    turned = apply_preset(np.array([[1.0, 0.6, 2.0]]), "RoomTour3d")
     if not np.allclose(turned, [[1.0, 0.0, -2.0]]):
-        raise CollisionError(f"openroom frame is {turned}")
+        raise CollisionError(f"RoomTour3d frame is {turned}")
     z_up = convert_up(np.array([[1.0, 2.0, 3.0]]), "z")
     if not np.allclose(z_up, [[1.0, 3.0, -2.0]]):
         raise CollisionError(f"z-up conversion is {z_up}")
@@ -1909,7 +1909,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("input", nargs="?", type=Path)
     parser.add_argument("-o", "--output", type=Path)
-    parser.add_argument("--frame", choices=["identity", "openroom"], default="identity")
+    parser.add_argument("--frame", choices=["identity", "RoomTour3d"], default="identity")
     parser.add_argument("--up", choices=["y", "z"], default="y")
     parser.add_argument("--rotate-x", type=float, default=None)
     parser.add_argument("--translate", default=None)

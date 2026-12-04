@@ -97,7 +97,7 @@ function clamp(value: number, min: number, max: number) {
 }
 
 function storageKey(roomId: string) {
-  return `openroom.viewer.${roomId}`
+  return `RoomTour3d.viewer.${roomId}`
 }
 
 function readSaved(roomId: string): ViewerSettings | null {
