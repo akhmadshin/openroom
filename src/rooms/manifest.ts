@@ -66,9 +66,11 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
   seen.add(id)
 
   const title = readString(entry, 'title', index)
-  const splat = publicUrl(readAssetUrl(entry, 'splat', index, '.spz'))
+  const splat = publicUrl(readSplatUrl(entry, index))
   const collisionPath = readOptionalAssetUrl(entry, 'collision', index, '.glb')
+  const skyboxPath = readOptionalAssetUrl(entry, 'skybox', index, '.webp')
   const collision = collisionPath ? publicUrl(collisionPath) : undefined
+  const skybox = skyboxPath ? publicUrl(skyboxPath) : undefined
   const eyeHeight = readOptionalNumber(
     entry,
     'eyeHeight',
@@ -90,6 +92,9 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
   if (collision) {
     room.collision = collision
   }
+  if (skybox) {
+    room.skybox = skybox
+  }
   if (splatQuaternion) {
     room.splatQuaternion = splatQuaternion
   }
@@ -107,7 +112,7 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
 
 function readString(
   room: Record<string, unknown>,
-  field: 'id' | 'title' | 'splat' | 'collision',
+  field: 'id' | 'title' | 'splat' | 'collision' | 'skybox',
   index: number,
 ): string {
   const value = room[field]
@@ -119,9 +124,9 @@ function readString(
 
 function readOptionalAssetUrl(
   room: Record<string, unknown>,
-  field: 'collision',
+  field: 'collision' | 'skybox',
   index: number,
-  extension: '.glb',
+  extension: '.glb' | '.webp',
 ): string | undefined {
   if (!Object.hasOwn(room, field) || room[field] === undefined) {
     return undefined
@@ -129,11 +134,25 @@ function readOptionalAssetUrl(
   return readAssetUrl(room, field, index, extension)
 }
 
+function readSplatUrl(room: Record<string, unknown>, index: number): string {
+  const value = readString(room, 'splat', index)
+  const path = pathnameOf(value).toLowerCase()
+  if (
+    !isAbsoluteUrl(value) ||
+    !(path.endsWith('.spz') || path.endsWith('.ply'))
+  ) {
+    throw new Error(
+      `rooms[${index}].splat must be an absolute URL to a .spz or .ply file`,
+    )
+  }
+  return value
+}
+
 function readAssetUrl(
   room: Record<string, unknown>,
-  field: 'splat' | 'collision',
+  field: 'splat' | 'collision' | 'skybox',
   index: number,
-  extension: '.spz' | '.glb',
+  extension: '.spz' | '.ply' | '.glb' | '.webp',
 ): string {
   const value = readString(room, field, index)
   if (

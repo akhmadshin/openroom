@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as HomeParkHotelRoom504BalconyRouteImport } from './routes/home-park-hotel/room-504-balcony'
 import { Route as MyHomeApartmentRoom404RouteImport } from './routes/my-home-apartment/room-404'
 
 const IndexRoute = IndexRouteImport.update({
@@ -17,6 +18,12 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const HomeParkHotelRoom504BalconyRoute =
+  HomeParkHotelRoom504BalconyRouteImport.update({
+    id: '/home-park-hotel/room-504-balcony',
+    path: '/home-park-hotel/room-504-balcony',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const MyHomeApartmentRoom404Route = MyHomeApartmentRoom404RouteImport.update({
   id: '/my-home-apartment/room-404',
   path: '/my-home-apartment/room-404',
@@ -25,27 +32,36 @@ const MyHomeApartmentRoom404Route = MyHomeApartmentRoom404RouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/home-park-hotel/room-504-balcony': typeof HomeParkHotelRoom504BalconyRoute
   '/my-home-apartment/room-404': typeof MyHomeApartmentRoom404Route
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/home-park-hotel/room-504-balcony': typeof HomeParkHotelRoom504BalconyRoute
   '/my-home-apartment/room-404': typeof MyHomeApartmentRoom404Route
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/home-park-hotel/room-504-balcony': typeof HomeParkHotelRoom504BalconyRoute
   '/my-home-apartment/room-404': typeof MyHomeApartmentRoom404Route
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/my-home-apartment/room-404'
+  fullPaths:
+    '/' | '/home-park-hotel/room-504-balcony' | '/my-home-apartment/room-404'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/my-home-apartment/room-404'
-  id: '__root__' | '/' | '/my-home-apartment/room-404'
+  to: '/' | '/home-park-hotel/room-504-balcony' | '/my-home-apartment/room-404'
+  id:
+    | '__root__'
+    | '/'
+    | '/home-park-hotel/room-504-balcony'
+    | '/my-home-apartment/room-404'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  HomeParkHotelRoom504BalconyRoute: typeof HomeParkHotelRoom504BalconyRoute
   MyHomeApartmentRoom404Route: typeof MyHomeApartmentRoom404Route
 }
 
@@ -56,6 +72,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/home-park-hotel/room-504-balcony': {
+      id: '/home-park-hotel/room-504-balcony'
+      path: '/home-park-hotel/room-504-balcony'
+      fullPath: '/home-park-hotel/room-504-balcony'
+      preLoaderRoute: typeof HomeParkHotelRoom504BalconyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/my-home-apartment/room-404': {
@@ -70,6 +93,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  HomeParkHotelRoom504BalconyRoute: HomeParkHotelRoom504BalconyRoute,
   MyHomeApartmentRoom404Route: MyHomeApartmentRoom404Route,
 }
 export const routeTree = rootRouteImport

@@ -22,8 +22,13 @@ export type SpawnPose = {
  * nothing in the way. The catalog spawn is the feet and the look. A Blender
  * Camera exported under the name spawn already looks down -Z.
  *
- * splatQuaternion, when present, orients the splat into that room frame.
- * It is not applied to the collision mesh. Omit it for identity.
+ * splat is a Gaussian splat, .spz or .ply. splatQuaternion, when present,
+ * orients the splat into the room frame. It is not applied to the collision
+ * mesh. Omit it for identity.
+ *
+ * skybox, when present, is a Spirula equirectangular image in the splat
+ * object frame: the top is object +Y, and the center looks along object +Z.
+ * Omit it for a black background.
  *
  * collisionPosition, when present, slides the collision mesh in that same
  * frame. It does not move the splat or the spawn. Omit it for no slide.
@@ -41,6 +46,7 @@ export type Room = {
   title: string
   splat: string
   collision?: string
+  skybox?: string
   eyeHeight: number
   walkSpeed: number
   splatQuaternion?: SplatQuaternion

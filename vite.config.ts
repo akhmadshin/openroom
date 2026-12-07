@@ -8,6 +8,10 @@ import tailwindcss from '@tailwindcss/vite'
 
 const config = defineConfig({
   resolve: { tsconfigPaths: true },
+  server: {
+    // A Gaussian .ply is hundreds of megabytes. Watching it locks the file on Windows.
+    watch: { ignored: ['**/*.ply'] },
+  },
   plugins: [
     devtools(),
     tailwindcss(),

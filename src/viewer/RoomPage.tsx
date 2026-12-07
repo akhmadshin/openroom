@@ -1,14 +1,18 @@
-import { loadRooms } from '../rooms/manifest'
+import { getRoom } from '../rooms/manifest'
 import type { Room } from '../rooms/types'
 
 import { SplatViewer } from './SplatViewer'
 
-export async function loadOnlyRoom(): Promise<Room> {
-  const rooms = await loadRooms()
-  if (rooms.length !== 1) {
-    throw new Error('The room catalog must contain exactly one room.')
+export async function loadRoom(id: string): Promise<Room> {
+  const room = await getRoom(id)
+  if (!room) {
+    throw new Error(`The room catalog has no room "${id}".`)
   }
-  return rooms[0]
+  return room
+}
+
+export async function loadOnlyRoom(): Promise<Room> {
+  return loadRoom('room')
 }
 
 export function RoomPage({ room }: { room: Room }) {
@@ -17,7 +21,7 @@ export function RoomPage({ room }: { room: Room }) {
       <div className="relative mx-auto h-full w-full max-w-[1080px]">
         <div data-testid="viewer-root" className="absolute inset-0">
           <SplatViewer
-            key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.collisionPosition?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
+            key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.skybox ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.collisionPosition?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
             room={room}
           />
         </div>

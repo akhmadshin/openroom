@@ -11,3 +11,10 @@ dist-ssr
 .vinxi
 __unconfig*
 todos.json
+
+# GitHub rejects blobs over 100 MB. The balcony splat stays on disk.
+public/rooms/balcony/model.ply
+# Spirula training dumps with local Desktop paths. The viewer does not read them.
+public/rooms/balcony/config.json
+public/rooms/balcony/run.json
+public/rooms/balcony/scene_transform.json

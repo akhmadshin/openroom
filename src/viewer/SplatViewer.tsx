@@ -18,6 +18,8 @@ import { ViewerSettingsPanel } from './ViewerSettings'
 import type { CollisionView } from './collisionView'
 import { loadCollisionView } from './collisionView'
 import { applyRoomFrame } from './roomFrame'
+import { loadSkybox } from './skybox'
+import type { Skybox } from './skybox'
 import {
   applyViewerSettings,
   clearViewerSettings,
@@ -126,6 +128,7 @@ export function SplatViewer({ room }: { room: Room }) {
   })
   const [collisionReady, setCollisionReady] = useState(false)
   const [collisionNote, setCollisionNote] = useState<string | null>(null)
+  const [skyNote, setSkyNote] = useState<string | null>(null)
   const collisionViewRef = useRef<CollisionView | null>(null)
   const moveStickRef = useRef<HTMLDivElement>(null)
   const coarsePointer = useCoarsePointer()
@@ -155,6 +158,7 @@ export function SplatViewer({ room }: { room: Room }) {
   const spawnQz = spawn?.quaternion[2]
   const spawnQw = spawn?.quaternion[3]
   const collisionUrl = room.collision
+  const skyboxUrl = room.skybox
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -195,6 +199,7 @@ export function SplatViewer({ room }: { room: Room }) {
     let controls: { dispose: () => void } | undefined
     let controlsBinding: ReturnType<typeof attachFlyControls> | undefined
     let collision: CollisionView | undefined
+    let sky: Skybox | undefined
     let lastNow = performance.now()
     const headerAbort = new AbortController()
 
@@ -241,6 +246,8 @@ export function SplatViewer({ room }: { room: Room }) {
         collisionViewRef.current = null
       collision?.dispose()
       collision = undefined
+      sky?.dispose()
+      sky = undefined
       try {
         splat?.dispose()
         spark?.dispose()
@@ -256,6 +263,7 @@ export function SplatViewer({ room }: { room: Room }) {
       const width = canvas.clientWidth
       const height = canvas.clientHeight
       fly.apply(camera, width, height)
+      sky?.follow(camera)
       if (!renderer) return
       if (frame) frame.present(renderer, scene, camera)
       else renderer.render(scene, camera)
@@ -412,17 +420,38 @@ export function SplatViewer({ room }: { room: Room }) {
           sparkRenderer.uniforms.encodeLinear.value = false
         }
       }
-      void readSpzFlags(room.splat, headerAbort.signal)
-        .then((flags) => {
-          if (stopped) return
-          const kernel = splatKernel(flags)
-          sparkRenderer.blurAmount = kernel.blurAmount
-          sparkRenderer.preBlurAmount = kernel.preBlurAmount
-          wake()
-        })
-        .catch(() => {
-          // The probe failed or the view unmounted. The classic kernel stays.
-        })
+      const splatPath = room.splat.split(/[?#]/, 1)[0]?.toLowerCase() ?? ''
+      if (splatPath.endsWith('.spz')) {
+        void readSpzFlags(room.splat, headerAbort.signal)
+          .then((flags) => {
+            if (stopped) return
+            const kernel = splatKernel(flags)
+            sparkRenderer.blurAmount = kernel.blurAmount
+            sparkRenderer.preBlurAmount = kernel.preBlurAmount
+            wake()
+          })
+          .catch(() => {
+            // The probe failed or the view unmounted. The classic kernel stays.
+          })
+      }
+
+      if (skyboxUrl) {
+        void loadSkybox(skyboxUrl, splatQuaternion)
+          .then((view) => {
+            if (stopped) {
+              view.dispose()
+              return
+            }
+            sky = view
+            scene.add(view.mesh)
+            setSkyNote(null)
+            wake()
+          })
+          .catch((error: unknown) => {
+            if (stopped) return
+            setSkyNote(errorText(error, 'Failed to load skybox'))
+          })
+      }
 
       splat = new SplatMesh({
         url: room.splat,
@@ -604,6 +633,7 @@ export function SplatViewer({ room }: { room: Room }) {
     spawnQz,
     spawnQw,
     collisionUrl,
+    skyboxUrl,
     glEpoch,
     debug,
   ])
@@ -744,6 +774,15 @@ export function SplatViewer({ room }: { room: Room }) {
         <span data-testid="viewer-collision" className="sr-only">
           Collision
         </span>
+      ) : null}
+      {skyNote ? (
+        <p
+          role="alert"
+          data-testid="viewer-sky-error"
+          className="pointer-events-none absolute inset-x-0 bottom-14 z-10 px-8 text-center text-sm text-white"
+        >
+          {skyNote}
+        </p>
       ) : null}
       {collisionNote ? (
         <p
