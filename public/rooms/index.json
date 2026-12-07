@@ -18,7 +18,7 @@
     {
       "id": "balcony",
       "title": "Room 504 balcony",
-      "splat": "/rooms/balcony/model.ply",
+      "splat": "/rooms/balcony/model.spz",
       "skybox": "/rooms/balcony/background.webp",
       "eyeHeight": 1.55,
       "walkSpeed": 1.4,
