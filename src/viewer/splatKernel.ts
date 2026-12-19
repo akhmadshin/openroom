@@ -99,13 +99,29 @@ export function spzFlags(bytes: Uint8Array): number {
   return bytes[FLAGS_OFFSET]
 }
 
-/** First 32 bytes only. A full-body response is cancelled so a room file is not downloaded twice. */
+/**
+ * The probe must not use the splat URL. A cached 206 for that URL is replayed
+ * as the whole file, and Spark then reports a truncated SPZ v4 stream.
+ */
+function headerProbeUrl(url: string): string {
+  const hashAt = url.indexOf('#')
+  const bare = hashAt === -1 ? url : url.slice(0, hashAt)
+  const hash = hashAt === -1 ? '' : url.slice(hashAt)
+  const join = bare.includes('?') ? '&' : '?'
+  return `${bare}${join}probe=header${hash}`
+}
+
+/**
+ * First 32 bytes only. A full-body response is cancelled so a room file is not
+ * downloaded twice. `no-store` keeps that 206 out of the HTTP cache.
+ */
 export async function readSpzFlags(
   url: string,
   signal?: AbortSignal,
 ): Promise<number> {
-  const response = await fetch(url, {
+  const response = await fetch(headerProbeUrl(url), {
     headers: { Range: 'bytes=0-31' },
+    cache: 'no-store',
     signal,
   })
   if (response.status !== 206) {
@@ -114,4 +130,39 @@ export async function readSpzFlags(
   }
   const bytes = new Uint8Array(await response.arrayBuffer())
   return spzFlags(bytes)
+}
+
+/**
+ * Second download after a short body. `reload` replaces a cached 206 of `url`
+ * with the full response, so the next visit does not hit the same entry.
+ */
+export async function reloadSplatBytes(
+  url: string,
+  signal: AbortSignal | undefined,
+  onProgress: (loaded: number, total: number | null) => void,
+): Promise<Uint8Array> {
+  const response = await fetch(url, { cache: 'reload', signal })
+  if (!response.ok || !response.body) {
+    throw new Error(`Failed to load splat (${response.status})`)
+  }
+  const totalHeader = Number(response.headers.get('content-length'))
+  const total =
+    Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : null
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let loaded = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    loaded += value.byteLength
+    onProgress(loaded, total)
+  }
+  const bytes = new Uint8Array(loaded)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
 }

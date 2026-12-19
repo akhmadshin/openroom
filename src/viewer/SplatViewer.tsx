@@ -10,6 +10,7 @@ import type { SplatFrame } from './splatFrame'
 import {
   floorMinorEigenvalue,
   readSpzFlags,
+  reloadSplatBytes,
   sparkMinPixelRadius,
   splatKernel,
 } from './splatKernel'
@@ -421,18 +422,136 @@ export function SplatViewer({ room }: { room: Room }) {
         }
       }
       const splatPath = room.splat.split(/[?#]/, 1)[0]?.toLowerCase() ?? ''
-      if (splatPath.endsWith('.spz')) {
-        void readSpzFlags(room.splat, headerAbort.signal)
-          .then((flags) => {
+
+      const attachSplat = (fileBytes?: Uint8Array) => {
+        const mesh = new SplatMesh({
+          // url makes Spark fetch. The retry already has the bytes.
+          url: fileBytes ? undefined : room.splat,
+          fileBytes,
+          fileName: fileBytes ? room.splat : undefined,
+          raycastable: false,
+          onProgress(event) {
+            if (stopped || loadSettled || splat !== mesh) return
+            progressLoaded = event.loaded
+            progressTotal =
+              event.lengthComputable && event.total > 0 ? event.total : null
+            if (progressQueued) return
+            progressQueued = true
+            progressFrame = requestAnimationFrame(() => {
+              progressQueued = false
+              if (stopped || loadSettled || splat !== mesh) return
+              setPhase({
+                status: 'loading',
+                loaded: progressLoaded,
+                total: progressTotal,
+              })
+            })
+          },
+        })
+        applyRoomFrame(mesh, splatQuaternion, splatPosition)
+        scene.add(mesh)
+        splat = mesh
+        return mesh
+      }
+
+      // The header probe finishes before Spark's fetch. Overlapping them lets
+      // a 32-byte range response satisfy the full download.
+      // stopped is a let. Reading it through a call keeps the check live across
+      // await; a direct read is narrowed to false and then deleted by the linter.
+      const ended = () => stopped
+      const loadCloud = async () => {
+        if (splatPath.endsWith('.spz')) {
+          try {
+            const flags = await readSpzFlags(room.splat, headerAbort.signal)
             if (stopped) return
             const kernel = splatKernel(flags)
             sparkRenderer.blurAmount = kernel.blurAmount
             sparkRenderer.preBlurAmount = kernel.preBlurAmount
             wake()
-          })
-          .catch(() => {
+          } catch {
             // The probe failed or the view unmounted. The classic kernel stays.
-          })
+            if (stopped) return
+          }
+        }
+        if (stopped) return
+
+        let fileBytes: Uint8Array | undefined
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const mesh = attachSplat(fileBytes)
+          try {
+            await mesh.initialized
+            if (ended()) {
+              // Spark's loader can fill the packed buffer after dispose.
+              try {
+                mesh.packedSplats?.dispose()
+                mesh.dispose()
+              } catch {
+                // stop() already disposed this mesh.
+              }
+              return
+            }
+            loadSettled = true
+            readyAt = performance.now()
+            cancelAnimationFrame(progressFrame)
+            placeRoom(scene, mesh, fly, keepEntry)
+            setPhase({ status: 'ready' })
+            wake()
+            return
+          } catch (error: unknown) {
+            if (ended()) return
+            scene.remove(mesh)
+            try {
+              mesh.dispose()
+            } catch {
+              // The worker can still be finishing the short decode.
+            }
+            if (splat === mesh) splat = undefined
+            if (attempt === 0 && isShortSpz(error)) {
+              cancelAnimationFrame(progressFrame)
+              progressQueued = false
+              setPhase({ status: 'loading', loaded: 0, total: null })
+              try {
+                fileBytes = await reloadSplatBytes(
+                  room.splat,
+                  headerAbort.signal,
+                  (loaded, total) => {
+                    if (stopped || loadSettled) return
+                    progressLoaded = loaded
+                    progressTotal = total
+                    if (progressQueued) return
+                    progressQueued = true
+                    progressFrame = requestAnimationFrame(() => {
+                      progressQueued = false
+                      if (stopped || loadSettled) return
+                      setPhase({
+                        status: 'loading',
+                        loaded: progressLoaded,
+                        total: progressTotal,
+                      })
+                    })
+                  },
+                )
+              } catch (retryError: unknown) {
+                if (ended()) return
+                loadSettled = true
+                cancelAnimationFrame(progressFrame)
+                setPhase({
+                  status: 'error',
+                  message: errorText(retryError, 'Failed to load splat'),
+                })
+                return
+              }
+              continue
+            }
+            loadSettled = true
+            cancelAnimationFrame(progressFrame)
+            setPhase({
+              status: 'error',
+              message: errorText(error, 'Failed to load splat'),
+            })
+            return
+          }
+        }
       }
 
       if (skyboxUrl) {
@@ -452,30 +571,6 @@ export function SplatViewer({ room }: { room: Room }) {
             setSkyNote(errorText(error, 'Failed to load skybox'))
           })
       }
-
-      splat = new SplatMesh({
-        url: room.splat,
-        raycastable: false,
-        onProgress(event) {
-          if (stopped || loadSettled) return
-          progressLoaded = event.loaded
-          progressTotal =
-            event.lengthComputable && event.total > 0 ? event.total : null
-          if (progressQueued) return
-          progressQueued = true
-          progressFrame = requestAnimationFrame(() => {
-            progressQueued = false
-            if (stopped || loadSettled) return
-            setPhase({
-              status: 'loading',
-              loaded: progressLoaded,
-              total: progressTotal,
-            })
-          })
-        },
-      })
-      applyRoomFrame(splat, splatQuaternion, splatPosition)
-      scene.add(splat)
 
       if (collisionUrl) {
         void loadCollisionView(collisionUrl)
@@ -577,33 +672,7 @@ export function SplatViewer({ room }: { room: Room }) {
       applySoftwareBudget(fly.needsFrame())
       draw()
       wake()
-
-      const mesh = splat
-      const packed = mesh.packedSplats
-      void mesh.initialized
-        .then(() => {
-          if (stopped) {
-            // Spark's loader can fill the packed buffer after dispose.
-            packed?.dispose()
-            mesh.dispose()
-            return
-          }
-          loadSettled = true
-          readyAt = performance.now()
-          cancelAnimationFrame(progressFrame)
-          placeRoom(scene, mesh, fly, keepEntry)
-          setPhase({ status: 'ready' })
-          wake()
-        })
-        .catch((error: unknown) => {
-          if (stopped) return
-          loadSettled = true
-          cancelAnimationFrame(progressFrame)
-          setPhase({
-            status: 'error',
-            message: errorText(error, 'Failed to load splat'),
-          })
-        })
+      void loadCloud()
     } catch (error) {
       setPhase({
         status: 'error',
@@ -929,6 +998,15 @@ function useCoarsePointer() {
     return () => media.removeEventListener('change', onChange)
   }, [])
   return coarse
+}
+
+function isShortSpz(error: unknown): boolean {
+  const message = errorText(error, '')
+  return (
+    message.includes('Truncated SPZ') ||
+    message.includes('Truncated gzip') ||
+    message.includes('Incomplete SPZ')
+  )
 }
 
 function errorText(error: unknown, fallback: string): string {

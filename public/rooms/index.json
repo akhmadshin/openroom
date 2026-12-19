@@ -27,6 +27,19 @@
         "position": [0.2, 0, 0.3],
         "quaternion": [0, 0.7071067811865476, 0, 0.7071067811865476]
       }
+    },
+    {
+      "id": "room-504",
+      "title": "Room 504",
+      "splat": "/rooms/504/model.spz",
+      "collision": "/rooms/504/collision.glb",
+      "eyeHeight": 1.55,
+      "walkSpeed": 1.4,
+      "splatQuaternion": [1, 0, 0, 0],
+      "spawn": {
+        "position": [-1.95, 0, 0.66],
+        "quaternion": [0, 0, 0, 1]
+      }
     }
   ]
 }
