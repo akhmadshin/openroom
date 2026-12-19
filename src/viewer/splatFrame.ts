@@ -18,9 +18,10 @@ export type SplatFrame = {
 /**
  * SwiftShader, llvmpipe, softpipe, lavapipe, Microsoft Basic Render, WARP,
  * GDI Generic. A bare "LLVM" or "Mesa" string is a hardware driver.
- * `failIfMajorPerformanceCaveat` does not reject SwiftShader, so the renderer
- * string is what marks a software GPU. The viewer's own context must not use
- * that flag or the page will not start.
+ * With graphics acceleration off the probe context is null and the real one
+ * is WARP. Explicit SwiftShader and D3D11 WARP still create the probe
+ * context, so the unmasked renderer string marks them. The viewer's own
+ * context must not use the flag, or the acceleration-off path will not start.
  */
 const SOFTWARE_GL =
   /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|\bwarp\b|gdi generic|\bsoftware\b/i
