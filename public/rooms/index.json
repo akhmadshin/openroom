@@ -33,7 +33,7 @@
       "title": "Room 504",
       "splat": "/rooms/504/model.spz",
       "collision": "/rooms/504/collision.glb",
-      "eyeHeight": 1.55,
+      "eyeHeight": 1.85,
       "walkSpeed": 1.4,
       "splatQuaternion": [1, 0, 0, 0],
       "spawn": {
