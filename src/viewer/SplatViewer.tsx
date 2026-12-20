@@ -45,7 +45,7 @@ const MIN_SORT_INTERVAL_MS = 32
 /**
  * A software sort reads every splat depth back to the CPU. At 32 ms that
  * lands on every movement frame once a frame itself takes longer. Half a
- * second is the fastest a moving software view re-sorts. The first sort
+ * second is the fastest a reduced moving view re-sorts. The first sort
  * still runs immediately, because Spark treats a zero last-sort time as due.
  */
 const SOFTWARE_SORT_INTERVAL_MS = 500
@@ -71,16 +71,21 @@ const PIXEL_RADIUS_FLOOR = 512
 const HARDWARE_PIXEL_RATIO = 2
 const SOFTWARE_PIXEL_RATIO = 1
 /**
- * Long side of a software frame while the camera is moving. 240 px still
+ * Long side of a reduced frame while the camera is moving. 240 px still
  * shows the room; the full window is drawn once the view settles. The side
  * shrinks when a frame runs long and grows when a frame is quick. It does
  * not climb back to the window.
+ * A GPU whose moving frames take longer than MOVE_SLOW_MS twice, with no
+ * quicker moving frame between, stays on this budget. The first moving
+ * frame is ignored: it pays for shader compile. Pausing does not clear
+ * the count. A hidden page does.
  */
 const MOVE_SIDE_START = 240
 const MOVE_SIDE_MIN = 200
 const MOVE_SIDE_MAX = 320
 const MOVE_SLOW_MS = 200
 const MOVE_FAST_MS = 110
+const MOVE_SLOW_FRAMES = 2
 
 /** Pixel ratio that keeps the long side at `side` without passing the settled ratio. */
 function movingPixelRatio(
@@ -120,11 +125,6 @@ export function SplatViewer({ room }: { room: Room }) {
   const frameRef = useRef<SplatFrame | null>(null)
   const rendererReadyRef = useRef(false)
   const hardwareRef = useRef(true)
-  const [deviceSoftware, setDeviceSoftware] = useState(false)
-  const [softwareMode, setSoftwareMode] = useState(false)
-  const softwareModeRef = useRef(false)
-  softwareModeRef.current = softwareMode
-  const applyModeRef = useRef<() => void>(() => {})
   const [glEpoch, setGlEpoch] = useState(0)
   const [antialiasAvailable, setAntialiasAvailable] = useState(true)
   const [phase, setPhase] = useState<LoadPhase>({
@@ -194,10 +194,12 @@ export function SplatViewer({ room }: { room: Room }) {
     let loadSettled = false
     let splatsShown = false
     let readyAt = 0
-    // Probe result is folded in once the context exists. The checkbox reads
-    // the same function, so a later toggle does not rebuild the cloud.
-    let softwareNow = () => softwareModeRef.current
+    let softwareRender = false
+    let reduced = false
     let moveSide = MOVE_SIDE_START
+    let slowFrames = 0
+    let sawMoveGap = false
+    let lastFlyingAt = 0
     let applyBuffer = () => false
     let observer: ResizeObserver | undefined
     let renderer: THREE.WebGLRenderer | undefined
@@ -244,7 +246,6 @@ export function SplatViewer({ room }: { room: Room }) {
       rendererReadyRef.current = false
       if (flyRef.current === fly) flyRef.current = null
       wakeRef.current = null
-      applyModeRef.current = () => {}
       cancelAnimationFrame(frameId)
       frameId = 0
       cancelAnimationFrame(progressFrame)
@@ -274,26 +275,31 @@ export function SplatViewer({ room }: { room: Room }) {
       fly.apply(camera, width, height)
       sky?.follow(camera)
       if (!renderer) return
-      if (frame && !softwareNow()) frame.present(renderer, scene, camera)
+      if (frame) frame.present(renderer, scene, camera)
       else renderer.render(scene, camera)
     }
 
-    const applySoftwareBudget = (flying: boolean) => {
+    const applyMoveBudget = (flying: boolean) => {
       const gl = renderer
-      if (!softwareNow() || !spark || !gl) return
-      // The frames before the first picture stay on the small kernel. The
-      // standing view, once splats are up, uses the hardware kernel.
-      const sharp = !flying && splatsShown
+      if (!spark || !gl) return
+      // The frames before the first picture stay on the small kernel when
+      // the renderer is software. A reduced move uses that kernel too.
+      // The standing view, once splats are up, uses the full kernel.
+      const saving = flying && reduced
+      const sharp = !saving && (splatsShown || !softwareRender)
       const stdDev = sharp ? MAX_STD_DEV : SOFTWARE_MAX_STD_DEV
       spark.maxStdDev = stdDev
       spark.minPixelRadius = sparkMinPixelRadius(stdDev)
-      // A moving frame keeps Spark's 512 cap. A settled frame may cover the window.
+      // A moving reduced frame keeps Spark's 512 cap. A settled frame may cover the window.
       spark.maxPixelRadius = sharp
         ? Math.max(
             PIXEL_RADIUS_FLOOR,
             Math.hypot(gl.domElement.width, gl.domElement.height),
           )
         : PIXEL_RADIUS_FLOOR
+      spark.minSortIntervalMs = saving
+        ? SOFTWARE_SORT_INTERVAL_MS
+        : MIN_SORT_INTERVAL_MS
     }
 
     const frameStep = (now: number): boolean => {
@@ -304,23 +310,43 @@ export function SplatViewer({ room }: { room: Room }) {
       if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT
       controlsBinding.update(frameDt)
       const flying = fly.needsFrame()
-      applyBuffer()
-      applySoftwareBudget(flying)
-      const drawStarted = performance.now()
-      draw()
-      if (softwareNow() && flying) {
-        moveSide = adaptMoveSide(
-          moveSide,
-          performance.now() - drawStarted,
-          Math.max(canvas.clientWidth, canvas.clientHeight),
-        )
+      if (flying && splatsShown && !document.hidden) {
+        // Gap since the previous moving frame, so it includes that frame's GPU wait.
+        // The first one pays for shader compile and does not count.
+        const gap = lastFlyingAt > 0 ? now - lastFlyingAt : 0
+        if (gap > 0) {
+          if (!sawMoveGap) sawMoveGap = true
+          else {
+            if (!reduced) {
+              slowFrames = gap > MOVE_SLOW_MS ? slowFrames + 1 : 0
+              if (slowFrames >= MOVE_SLOW_FRAMES) {
+                reduced = true
+                moveSide = MOVE_SIDE_START
+              }
+            }
+            if (reduced) {
+              moveSide = adaptMoveSide(
+                moveSide,
+                gap,
+                Math.max(canvas.clientWidth, canvas.clientHeight),
+              )
+            }
+          }
+        }
+        lastFlyingAt = now
+      } else if (!flying || document.hidden) {
+        lastFlyingAt = 0
+        if (document.hidden) slowFrames = 0
       }
+      applyBuffer()
+      applyMoveBudget(flying)
+      draw()
       if (spark && spark.activeSplats > 0) {
         // The frame that first shows splats was budgeted before that flag.
         // Draw the settled kernel once here, before the loop goes idle.
-        if (softwareNow() && !splatsShown && !flying) {
+        if (reduced && !splatsShown && !flying) {
           splatsShown = true
-          applySoftwareBudget(false)
+          applyMoveBudget(false)
           draw()
         } else {
           splatsShown = true
@@ -371,16 +397,13 @@ export function SplatViewer({ room }: { room: Room }) {
     try {
       const { hardware, composite } = probeViewerGL()
       hardwareRef.current = hardware
-      setDeviceSoftware(!hardware)
-      softwareNow = () => softwareModeRef.current || !hardware
-      const software = softwareNow()
-      const antialias = !software && settingsRef.current.antialias
-      const maxStdDev = software ? SOFTWARE_MAX_STD_DEV : MAX_STD_DEV
-      const pixelRatioCap = software
-        ? SOFTWARE_PIXEL_RATIO
-        : HARDWARE_PIXEL_RATIO
-      const ratioCap = () =>
-        softwareNow() ? SOFTWARE_PIXEL_RATIO : HARDWARE_PIXEL_RATIO
+      softwareRender = !hardware
+      reduced = softwareRender
+      const antialias = hardware && settingsRef.current.antialias
+      const maxStdDev = hardware ? MAX_STD_DEV : SOFTWARE_MAX_STD_DEV
+      const pixelRatioCap = hardware
+        ? HARDWARE_PIXEL_RATIO
+        : SOFTWARE_PIXEL_RATIO
       // Canvas MSAA only covers a direct draw. The half-float path samples
       // its own target, so the context stays off unless that target is unavailable.
       renderer = new THREE.WebGLRenderer({
@@ -396,7 +419,7 @@ export function SplatViewer({ room }: { room: Room }) {
       frame = composite ? createSplatFrame(renderer, antialias) : null
       frameRef.current = frame
       rendererReadyRef.current = true
-      setAntialiasAvailable(!software && (frame ? frame.msaaSupported : true))
+      setAntialiasAvailable(hardware && (frame ? frame.msaaSupported : true))
 
       spark = new SparkRenderer({
         renderer,
@@ -408,7 +431,7 @@ export function SplatViewer({ room }: { room: Room }) {
         // Classic 3DGS filter until the header says Mip-Splatting. Spark's default
         // blurAmount of 0.3 also scales opacity down, which a flags-0 file was not trained with.
         sortRadial: true,
-        minSortIntervalMs: software
+        minSortIntervalMs: reduced
           ? SOFTWARE_SORT_INTERVAL_MS
           : MIN_SORT_INTERVAL_MS,
         maxStdDev,
@@ -619,8 +642,8 @@ export function SplatViewer({ room }: { room: Room }) {
         const width = parent.clientWidth
         const height = parent.clientHeight
         if (width === 0 || height === 0) return false
-        const fullRatio = Math.min(window.devicePixelRatio, ratioCap())
-        const moving = softwareNow() && fly.needsFrame()
+        const fullRatio = Math.min(window.devicePixelRatio, pixelRatioCap)
+        const moving = reduced && fly.needsFrame()
         const pixelRatio = moving
           ? movingPixelRatio(Math.max(width, height), moveSide, fullRatio)
           : fullRatio
@@ -637,14 +660,6 @@ export function SplatViewer({ room }: { room: Room }) {
         // The bitmap is the canvas's intrinsic size. Without a CSS size it
         // draws at that many CSS pixels and spills past the 1440 column.
         gl.setSize(width, height, true)
-        // A cap below the framebuffer cuts a large gaussian on a nearby wall.
-        // Software sets this per frame: 512 while moving, the diagonal once settled.
-        if (spark && !softwareNow()) {
-          spark.maxPixelRadius = Math.max(
-            PIXEL_RADIUS_FLOOR,
-            Math.hypot(gl.domElement.width, gl.domElement.height),
-          )
-        }
         return true
       }
 
@@ -681,23 +696,7 @@ export function SplatViewer({ room }: { room: Room }) {
         }
       }
 
-      applyModeRef.current = () => {
-        if (stopped || !spark || !renderer) return
-        const reduced = softwareNow()
-        spark.minSortIntervalMs = reduced
-          ? SOFTWARE_SORT_INTERVAL_MS
-          : MIN_SORT_INTERVAL_MS
-        if (!reduced) {
-          spark.maxStdDev = MAX_STD_DEV
-          spark.minPixelRadius = sparkMinPixelRadius(MAX_STD_DEV)
-        }
-        if (frame && !reduced) frame.setAntialias(settingsRef.current.antialias)
-        applySoftwareBudget(fly.needsFrame())
-        applyBuffer()
-        setAntialiasAvailable(!reduced && (frame ? frame.msaaSupported : true))
-        wake()
-      }
-      applySoftwareBudget(fly.needsFrame())
+      applyMoveBudget(fly.needsFrame())
       draw()
       wake()
       void loadCloud()
@@ -736,10 +735,6 @@ export function SplatViewer({ room }: { room: Room }) {
   ])
 
   useEffect(() => {
-    applyModeRef.current()
-  }, [softwareMode])
-
-  useEffect(() => {
     collisionViewRef.current?.setLinesVisible(showLines)
     wakeRef.current?.()
   }, [showLines])
@@ -749,11 +744,7 @@ export function SplatViewer({ room }: { room: Room }) {
     settingsRef.current = next
     setSettings(next)
     writeViewerSettings(room.id, next)
-    if (
-      partial.antialias !== undefined &&
-      hardwareRef.current &&
-      !softwareModeRef.current
-    ) {
+    if (partial.antialias !== undefined && hardwareRef.current) {
       if (frameRef.current) frameRef.current.setAntialias(next.antialias)
       else if (rendererReadyRef.current) {
         setPhase({ status: 'loading', loaded: 0, total: null })
@@ -816,13 +807,9 @@ export function SplatViewer({ room }: { room: Room }) {
     const fly = flyRef.current
     if (fly) applyViewerSettings(fly, catalog)
     // Software has no multisampling. Recreating the context would reload the cloud.
-    if (hardwareRef.current && !softwareModeRef.current && frameRef.current) {
+    if (hardwareRef.current && frameRef.current) {
       frameRef.current.setAntialias(catalog.antialias)
-    } else if (
-      hardwareRef.current &&
-      !softwareModeRef.current &&
-      rendererReadyRef.current
-    ) {
+    } else if (hardwareRef.current && rendererReadyRef.current) {
       setPhase({ status: 'loading', loaded: 0, total: null })
       setGlEpoch((epoch) => epoch + 1)
     }
@@ -902,34 +889,23 @@ export function SplatViewer({ room }: { room: Room }) {
           {collisionNote}
         </p>
       ) : null}
-      <div className="absolute top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-20 flex gap-2">
-        <label className="flex cursor-pointer items-center gap-2 rounded bg-black/50 px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-black/70">
-          <input
-            type="checkbox"
-            className="size-4 accent-white"
-            data-testid="viewer-software-mode"
-            checked={softwareMode || deviceSoftware}
-            disabled={deviceSoftware}
-            onChange={(event) => setSoftwareMode(event.target.checked)}
-          />
-          Software mode
-        </label>
-        {debug && room.collision ? (
-          <button
-            type="button"
-            data-testid="viewer-collision-toggle"
-            aria-pressed={showLines}
-            className={`rounded px-3 py-1.5 text-sm text-white ring-1 hover:bg-black/70 ${
-              showLines
-                ? 'bg-green-700/80 ring-green-300'
-                : 'bg-black/50 ring-white/20'
-            }`}
-            onClick={() => setShowCollision((shown) => !shown)}
-          >
-            Collision
-          </button>
-        ) : null}
-        {debug ? (
+      {debug ? (
+        <div className="absolute top-4 right-4 z-20 flex gap-2">
+          {room.collision ? (
+            <button
+              type="button"
+              data-testid="viewer-collision-toggle"
+              aria-pressed={showLines}
+              className={`rounded px-3 py-1.5 text-sm text-white ring-1 hover:bg-black/70 ${
+                showLines
+                  ? 'bg-green-700/80 ring-green-300'
+                  : 'bg-black/50 ring-white/20'
+              }`}
+              onClick={() => setShowCollision((shown) => !shown)}
+            >
+              Collision
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="viewer-settings-open"
@@ -938,8 +914,8 @@ export function SplatViewer({ room }: { room: Room }) {
           >
             Settings
           </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       <ViewerSettingsPanel
         open={settingsOpen}
         settings={settings}
