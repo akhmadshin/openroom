@@ -21,7 +21,7 @@ export function RoomPage({ room }: { room: Room }) {
       <div className="relative mx-auto h-full w-full max-w-[1080px]">
         <div data-testid="viewer-root" className="absolute inset-0">
           <SplatViewer
-            key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.skybox ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.collisionPosition?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
+            key={`${room.id}\0${room.splat}\0${room.collision ?? ''}\0${room.skybox ?? ''}\0${room.splatQuaternion?.join(',') ?? ''}\0${room.splatPosition?.join(',') ?? ''}\0${room.collisionPosition?.join(',') ?? ''}\0${room.backgroundColor?.join(',') ?? ''}\0${room.spawn?.position.join(',') ?? ''}\0${room.spawn?.quaternion.join(',') ?? ''}`}
             room={room}
           />
         </div>

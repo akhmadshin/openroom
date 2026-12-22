@@ -36,6 +36,7 @@
       "eyeHeight": 1.85,
       "walkSpeed": 1.4,
       "splatQuaternion": [1, 0, 0, 0],
+      "backgroundColor": [1, 1, 1],
       "spawn": {
         "position": [-1.95, 0, 0.66],
         "quaternion": [0, 0, 0, 1]

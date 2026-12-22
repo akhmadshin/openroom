@@ -1,4 +1,10 @@
-import type { Room, SpawnPose, SplatPosition, SplatQuaternion } from './types'
+import type {
+  BackgroundColor,
+  Room,
+  SpawnPose,
+  SplatPosition,
+  SplatQuaternion,
+} from './types'
 import { DEFAULT_EYE_HEIGHT, DEFAULT_WALK_SPEED } from './types'
 
 /** Prefix a site-root path when the app is published under a subpath. */
@@ -86,6 +92,7 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
   const splatQuaternion = readQuaternion(entry, index)
   const splatPosition = readPosition(entry, index, 'splatPosition')
   const collisionPosition = readPosition(entry, index, 'collisionPosition')
+  const backgroundColor = readBackgroundColor(entry, index)
   const spawn = readSpawn(entry, index)
 
   const room: Room = { id, title, splat, eyeHeight, walkSpeed }
@@ -103,6 +110,9 @@ function parseRoom(entry: unknown, index: number, seen: Set<string>): Room {
   }
   if (collisionPosition) {
     room.collisionPosition = collisionPosition
+  }
+  if (backgroundColor) {
+    room.backgroundColor = backgroundColor
   }
   if (spawn) {
     room.spawn = spawn
@@ -282,6 +292,40 @@ function readQuat(
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
+}
+
+function readBackgroundColor(
+  room: Record<string, unknown>,
+  index: number,
+): BackgroundColor | undefined {
+  if (
+    !Object.hasOwn(room, 'backgroundColor') ||
+    room.backgroundColor === undefined
+  ) {
+    return undefined
+  }
+  const value = room.backgroundColor
+  if (!Array.isArray(value) || value.length !== 3) {
+    throw new Error(
+      `rooms[${index}].backgroundColor must be an [r, g, b] array of numbers from 0 to 1`,
+    )
+  }
+  const [r, g, b] = value
+  if (!isUnitChannel(r) || !isUnitChannel(g) || !isUnitChannel(b)) {
+    throw new Error(
+      `rooms[${index}].backgroundColor must be an [r, g, b] array of numbers from 0 to 1`,
+    )
+  }
+  return [r, g, b]
+}
+
+function isUnitChannel(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 1
+  )
 }
 
 function readPosition(

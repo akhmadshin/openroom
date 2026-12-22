@@ -38,7 +38,6 @@ type LoadPhase =
   | { status: 'ready' }
   | { status: 'error'; message: string }
 
-const BACKGROUND = 0x000000
 const MAX_FRAME_DT = 0.1
 /** Spark's default is 0, which readback-sorts on every view change. */
 const MIN_SORT_INTERVAL_MS = 32
@@ -165,6 +164,14 @@ export function SplatViewer({ room }: { room: Room }) {
   const spawnQw = spawn?.quaternion[3]
   const collisionUrl = room.collision
   const skyboxUrl = room.skybox
+  const background = room.backgroundColor
+  const backgroundR = background?.[0]
+  const backgroundG = background?.[1]
+  const backgroundB = background?.[2]
+  const lightBackdrop =
+    background !== undefined &&
+    0.2126 * background[0] + 0.7152 * background[1] + 0.0722 * background[2] >
+      0.55
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -234,7 +241,12 @@ export function SplatViewer({ room }: { room: Room }) {
         spawnX !== undefined &&
         spawnY !== undefined &&
         spawnZ !== undefined)
-    scene.background = new THREE.Color(BACKGROUND)
+    const backgroundColor = new THREE.Color(
+      backgroundR ?? 0,
+      backgroundG ?? 0,
+      backgroundB ?? 0,
+    )
+    scene.background = backgroundColor
 
     const stop = () => {
       stopped = true
@@ -413,7 +425,7 @@ export function SplatViewer({ room }: { room: Room }) {
       // Spark writes spherical-harmonic color to an sRGB canvas and skips the extra
       // linear encode when the output is already sRGB, so Three.js tone mapping does not regrade the splats.
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioCap))
-      renderer.setClearColor(BACKGROUND, 1)
+      renderer.setClearColor(backgroundColor, 1)
       // Settled SuperSplat composites into RGBA16F. Without the extension,
       // or on a software renderer, the canvas draw keeps the display values.
       frame = composite ? createSplatFrame(renderer, antialias) : null
@@ -730,6 +742,9 @@ export function SplatViewer({ room }: { room: Room }) {
     spawnQw,
     collisionUrl,
     skyboxUrl,
+    backgroundR,
+    backgroundG,
+    backgroundB,
     glEpoch,
     debug,
   ])
@@ -826,7 +841,7 @@ export function SplatViewer({ room }: { room: Room }) {
       {phase.status === 'loading' ? (
         <p
           data-testid="viewer-loading"
-          className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-lg text-white"
+          className={`pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-lg ${lightBackdrop ? 'text-neutral-900' : 'text-white'}`}
         >
           {loadingText(phase.loaded, phase.total)}
         </p>
@@ -835,7 +850,7 @@ export function SplatViewer({ room }: { room: Room }) {
         <p
           role="alert"
           data-testid="viewer-error"
-          className="absolute inset-x-0 top-1/2 -translate-y-1/2 px-8 text-center text-lg text-white"
+          className={`absolute inset-x-0 top-1/2 -translate-y-1/2 px-8 text-center text-lg ${lightBackdrop ? 'text-neutral-900' : 'text-white'}`}
         >
           {phase.message} {room.splat}
         </p>

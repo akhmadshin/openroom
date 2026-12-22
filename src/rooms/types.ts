@@ -4,6 +4,9 @@ export type SplatQuaternion = [number, number, number, number]
 /** [x, y, z] meters. */
 export type SplatPosition = [number, number, number]
 
+/** Display RGB, each channel 0..1. [1, 1, 1] is the white training background. */
+export type BackgroundColor = [number, number, number]
+
 /**
  * Feet on the floor, and the look quaternion. Local -Z is the initial look
  * direction, the same axis as a Three.js camera.
@@ -28,7 +31,12 @@ export type SpawnPose = {
  *
  * skybox, when present, is a Spirula equirectangular image in the splat
  * object frame: the top is object +Y, and the center looks along object +Z.
- * Omit it for a black background.
+ * Omit it for a flat background.
+ *
+ * backgroundColor, when present, is the color the splats were trained
+ * against. The viewer clears to it, so a partial alpha shows that color.
+ * Channels are display RGB, 0..1. Omit it for black. A skybox draws in
+ * front of this clear.
  *
  * collisionPosition, when present, slides the collision mesh in that same
  * frame. It does not move the splat or the spawn. Omit it for no slide.
@@ -52,6 +60,7 @@ export type Room = {
   splatQuaternion?: SplatQuaternion
   splatPosition?: SplatPosition
   collisionPosition?: SplatPosition
+  backgroundColor?: BackgroundColor
   spawn?: SpawnPose
 }
 

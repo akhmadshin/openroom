@@ -1,0 +1,19 @@
+{
+    "status": "stopped",
+    "error": null,
+    "started": "2026-12-21T17:40:58Z",
+    "ended": "2026-12-22T08:47:30Z",
+    "training_time_s": 54299.0466,
+    "start_step": 0,
+    "final_step": 450822,
+    "num_iterations": 1000000,
+    "final_checkpoint": true,
+    "num_splats": 900000,
+    "device": "NVIDIA GeForce RTX 5070 Ti",
+    "backend": "vulkan",
+    "spirula_version": "2026.12.15 (3b01378)",
+    "preset": "360-camera",
+    "data": "C:\\504\\VID_20261213_154013_00_007-trim2\\VID_20261213_154013_00_007-trim2_dataset__AI",
+    "resume": null,
+    "log": "C:\\504\\VID_20261213_154013_00_007-trim2\\VID_20261213_154013_00_007-trim2_dataset__AI\\logs\\train_20261222004042.log"
+}
